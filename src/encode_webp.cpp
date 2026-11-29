@@ -8,6 +8,7 @@
 
 #include "libfiles/encode.h"
 #include "encode_internal.h"
+#include "pixels_internal.h"
 
 #include <extras/extras.h>
 #include <webp/encode.h>
@@ -64,16 +65,14 @@ namespace libfiles
 				                           : static_cast<std::uint8_t>(i);
 			}
 
-			const auto src_stride = image.stride;
-			const auto* const src_luma = image.pixels;
-			const auto* const src_chroma = src_luma + src_stride * image.height;
+			const auto chroma_plane = detail::chroma_of(image);
 
-			for (std::uint32_t y = 0; y < image.height; ++y)
+			for (auto y = 0; y < image.height; ++y)
 			{
-				const auto* const src = src_luma + src_stride * y;
-				auto* const dst = picture.y + static_cast<std::size_t>(picture.y_stride) * y;
+				const auto* const src = detail::row_of(image, y);
+				auto* const dst = picture.y + static_cast<std::ptrdiff_t>(picture.y_stride) * y;
 
-				for (std::uint32_t x = 0; x < image.width; ++x) dst[x] = luma_map[src[x]];
+				for (auto x = 0; x < image.width; ++x) dst[x] = luma_map[src[x]];
 			}
 
 			// NV12 interleaves U and V; libwebp wants them apart, so the de-interleave rides along with
@@ -81,13 +80,13 @@ namespace libfiles
 			const auto chroma_width = image.width / 2;
 			const auto chroma_height = image.height / 2;
 
-			for (std::uint32_t y = 0; y < chroma_height; ++y)
+			for (auto y = 0; y < chroma_height; ++y)
 			{
-				const auto* const src = src_chroma + src_stride * y;
-				auto* const dst_u = picture.u + static_cast<std::size_t>(picture.uv_stride) * y;
-				auto* const dst_v = picture.v + static_cast<std::size_t>(picture.uv_stride) * y;
+				const auto* const src = chroma_plane.pixels + chroma_plane.stride * y;
+				auto* const dst_u = picture.u + static_cast<std::ptrdiff_t>(picture.uv_stride) * y;
+				auto* const dst_v = picture.v + static_cast<std::ptrdiff_t>(picture.uv_stride) * y;
 
-				for (std::uint32_t x = 0; x < chroma_width; ++x)
+				for (auto x = 0; x < chroma_width; ++x)
 				{
 					dst_u[x] = chroma_map[src[x * 2]];
 					dst_v[x] = chroma_map[src[x * 2 + 1]];
@@ -103,17 +102,11 @@ namespace libfiles
 		s_fail_next_webp_chunk = fourcc;
 	}
 
-	encoded encode_webp(const image_view& image, const std::uint16_t orientation, const embedded_metadata& metadata,
-	                    const webp_options& options)
+	result<encoded> encode_webp(const image_view& image, const embedded_metadata& metadata, const webp_options& options)
 	{
-		encoded result;
-
 		// A WebP says nothing of PQ or HLG, so a signal written as it is would show as SDR, washed out.
 		if (metadata.hdr)
-		{
-			result.notes.emplace_back("a WebP cannot hold an HDR picture's signal: map it to SDR first");
-			return result;
-		}
+			return {error::unsupported, "a WebP cannot hold an HDR picture's signal: map it to SDR first"};
 
 		// Lossless is an ARGB codec; there is no planar form of it. And one chroma pair per 2x2 luma
 		// block: an odd side would leave libwebp's last chroma column unwritten.
@@ -122,177 +115,198 @@ namespace libfiles
 
 		if (!planar && image.format != pixel_format::bgrx8 && image.format != pixel_format::bgra8)
 		{
-			return result;
+			return {error::unsupported,
+			        "a WebP is written from bgrx8 or bgra8 pixels, or lossily from nv12 of even width and height"};
 		}
 
+		if (!image.valid()) return {error::invalid_argument, "the view holds no picture to encode"};
+
 		const std::unique_ptr<WebPMux, decltype(&WebPMuxDelete)> mux(WebPMuxNew(), &WebPMuxDelete);
+		if (!mux) return {error::resource_limit, "libwebp could not make a mux"};
 
-		if (mux)
+		encoded out;
+		auto failure = error::none;
+		std::string message;
+		const auto fail = [&failure, &message](const error kind, std::string text)
 		{
-			std::vector<std::uint8_t> rotate_exif;
+			if (failure != error::none) return;
+			failure = kind;
+			message = std::move(text);
+		};
 
-			const auto use_alpha = image.format == pixel_format::bgra8;
+		std::vector<std::uint8_t> rotate_exif;
+		const auto orientation = image.orientation;
+		const auto use_alpha = image.format == pixel_format::bgra8;
 
-			WebPPicture picture;
-			WebPPictureInit(&picture);
+		WebPPicture picture;
+		WebPPictureInit(&picture);
 
-			picture.width = static_cast<int>(image.width);
-			picture.height = static_cast<int>(image.height);
+		picture.width = image.width;
+		picture.height = image.height;
 
-			bool ok;
+		bool ok;
 
-			if (planar)
+		if (planar)
+		{
+			ok = import_nv12(picture, image);
+		}
+		else
+		{
+			picture.use_argb = true;
+			ok = use_alpha ? WebPPictureImportBGRA(&picture, image.pixels, static_cast<int>(image.stride)) != 0
+			               : WebPPictureImportBGRX(&picture, image.pixels, static_cast<int>(image.stride)) != 0;
+		}
+
+		if (!ok) fail(error::resource_limit, "libwebp could not take the picture");
+
+		if (ok)
+		{
+			WebPMemoryWriter memory_writer;
+			WebPMemoryWriterInit(&memory_writer);
+
+			WebPConfig config;
+			WebPConfigInit(&config);
+
+			if (options.lossless)
 			{
-				ok = import_nv12(picture, image);
-			}
-			else
-			{
-				picture.use_argb = true;
-				ok = use_alpha ? WebPPictureImportBGRA(&picture, image.pixels, static_cast<int>(image.stride)) != 0
-				               : WebPPictureImportBGRX(&picture, image.pixels, static_cast<int>(image.stride)) != 0;
-			}
-
-			if (ok)
-			{
-				WebPMemoryWriter memory_writer;
-				WebPMemoryWriterInit(&memory_writer);
-
-				WebPConfig config;
-				WebPConfigInit(&config);
-
-				if (options.lossless)
+				if (options.method >= 0)
 				{
-					if (options.method >= 0)
-					{
-						config.lossless = true;
-						config.quality = static_cast<float>(options.quality);
-						config.method = options.method;
-					}
-					else
-					{
-						WebPConfigLosslessPreset(&config, 7);
-					}
-
-					config.thread_level = 1;
+					config.lossless = true;
+					config.quality = static_cast<float>(options.quality);
+					config.method = options.method;
 				}
 				else
 				{
-					// A thumbnail is a rebuildable cache entry written for every indexed item, so it takes a
-					// much cheaper search than a file the user asked to save.
-					config.thread_level = options.fast ? 0 : 1;
-					config.lossless = false;
-					config.quality = static_cast<float>(options.quality);
-					config.method = options.method >= 0 ? options.method : options.fast ? 2 : 6;
-					config.use_sharp_yuv = options.fast ? 0 : 1;
-					// https://groups.google.com/a/webmproject.org/forum/#!topic/webp-discuss/7dV1qXrdQ2Y
-					config.alpha_quality = options.lossy_alpha ? options.quality : 100;
+					WebPConfigLosslessPreset(&config, 7);
 				}
 
-				config.exact = options.exact ? 1 : 0;
+				config.thread_level = 1;
+			}
+			else
+			{
+				// A thumbnail is a rebuildable cache entry written for every indexed item, so it takes a
+				// much cheaper search than a file the user asked to save.
+				config.thread_level = options.fast ? 0 : 1;
+				config.lossless = false;
+				config.quality = static_cast<float>(options.quality);
+				config.method = options.method >= 0 ? options.method : options.fast ? 2 : 6;
+				config.use_sharp_yuv = options.fast ? 0 : 1;
+				// https://groups.google.com/a/webmproject.org/forum/#!topic/webp-discuss/7dV1qXrdQ2Y
+				config.alpha_quality = options.lossy_alpha ? options.quality : 100;
+			}
 
-				const auto valid_config = WebPValidateConfig(&config) != 0;
+			config.exact = options.exact ? 1 : 0;
 
-				if (!valid_config) result.notes.emplace_back("rejected webp encoder configuration");
+			const auto valid_config = WebPValidateConfig(&config) != 0;
 
-				picture.writer = WebPMemoryWrite;
-				picture.custom_ptr = &memory_writer;
+			if (!valid_config) fail(error::invalid_argument, "libwebp rejected the encoder configuration");
 
-				const int success = valid_config && WebPEncode(&config, &picture);
+			picture.writer = WebPMemoryWrite;
+			picture.custom_ptr = &memory_writer;
 
-				if (valid_config && !success)
+			const int success = valid_config && WebPEncode(&config, &picture);
+
+			if (valid_config && !success)
+			{
+				fail(picture.error_code == VP8_ENC_ERROR_OUT_OF_MEMORY ? error::resource_limit : error::codec_failed,
+				     std::format("webp encode failed with error {}", static_cast<int>(picture.error_code)));
+			}
+
+			if (success)
+			{
+				WebPData image_data = {memory_writer.mem, memory_writer.size};
+				const WebPMuxError img_err = WebPMuxSetImage(mux.get(), &image_data, 0);
+
+				if (img_err != WEBP_MUX_OK)
+					fail(error::codec_failed,
+					     std::format("webp image insertion failed with error {}", static_cast<int>(img_err)));
+
+				if (img_err == WEBP_MUX_OK)
 				{
-					result.notes.push_back(
-						std::format("webp encode failed with error {}", static_cast<int>(picture.error_code)));
-				}
-
-				if (success)
-				{
-					WebPData image_data = {memory_writer.mem, memory_writer.size};
-					const WebPMuxError img_err = WebPMuxSetImage(mux.get(), &image_data, 0);
-
-					if (img_err == WEBP_MUX_OK)
+					auto metadata_ok = true;
+					const auto set_chunk = [&mux, &metadata_ok, &fail](const char fourcc[5], const WebPData& chunk_data)
 					{
-						auto metadata_ok = true;
-						const auto set_chunk =
-							[&mux, &metadata_ok, &result](const char fourcc[5], const WebPData& chunk_data)
+						if (s_fail_next_webp_chunk == fourcc)
 						{
-							if (s_fail_next_webp_chunk == fourcc)
-							{
-								s_fail_next_webp_chunk.clear();
-								result.notes.push_back(
-									std::format("webp {} chunk insertion failed by test hook", fourcc));
-								metadata_ok = false;
-								return;
-							}
-
-							const auto err = WebPMuxSetChunk(mux.get(), fourcc, &chunk_data, 0);
-							if (err != WEBP_MUX_OK)
-							{
-								result.notes.push_back(std::format("webp {} chunk insertion failed with error {}",
-								                                   fourcc, static_cast<int>(err)));
-								metadata_ok = false;
-							}
-						};
-
-						if (!metadata.icc.empty())
-						{
-							WebPData chunk_data;
-							chunk_data.bytes = metadata.icc.data();
-							chunk_data.size = metadata.icc.size();
-							set_chunk("ICCP", chunk_data);
+							s_fail_next_webp_chunk.clear();
+							fail(error::codec_failed,
+							     std::format("webp {} chunk insertion failed by test hook", fourcc));
+							metadata_ok = false;
+							return;
 						}
 
-						if (!metadata.exif.empty())
+						const auto err = WebPMuxSetChunk(mux.get(), fourcc, &chunk_data, 0);
+						if (err != WEBP_MUX_OK)
 						{
-							const auto exif_skip = is_exif_signature(metadata.exif) ? exif_signature.size() : 0u;
-							WebPData chunk_data;
-							chunk_data.bytes = metadata.exif.data() + exif_skip;
-							chunk_data.size = metadata.exif.size() - exif_skip;
-							set_chunk("EXIF", chunk_data);
+							fail(error::codec_failed, std::format("webp {} chunk insertion failed with error {}",
+							                                      fourcc, static_cast<int>(err)));
+							metadata_ok = false;
 						}
-						else if (orientation != 1)
+					};
+
+					if (!metadata.icc.empty())
+					{
+						WebPData chunk_data;
+						chunk_data.bytes = metadata.icc.data();
+						chunk_data.size = metadata.icc.size();
+						set_chunk("ICCP", chunk_data);
+					}
+
+					if (!metadata.exif.empty())
+					{
+						const auto exif_skip = is_exif_signature(metadata.exif) ? exif_signature.size() : 0u;
+						WebPData chunk_data;
+						chunk_data.bytes = metadata.exif.data() + exif_skip;
+						chunk_data.size = metadata.exif.size() - exif_skip;
+						set_chunk("EXIF", chunk_data);
+					}
+					else if (orientation != 1)
+					{
+						rotate_exif = orientation_exif(orientation);
+						const auto exif_skip = is_exif_signature(rotate_exif) ? exif_signature.size() : 0u;
+						WebPData chunk_data;
+						chunk_data.bytes = rotate_exif.data() + exif_skip;
+						chunk_data.size = rotate_exif.size() - exif_skip;
+						set_chunk("EXIF", chunk_data);
+					}
+
+					if (!metadata.xmp.empty())
+					{
+						WebPData chunk_data;
+						chunk_data.bytes = metadata.xmp.data();
+						chunk_data.size = metadata.xmp.size();
+						set_chunk("XMP ", chunk_data);
+					}
+
+					if (metadata_ok)
+					{
+						WebPData output_data;
+						WebPDataInit(&output_data);
+
+						const WebPMuxError err = WebPMuxAssemble(mux.get(), &output_data);
+
+						if (err == WEBP_MUX_OK)
 						{
-							rotate_exif = orientation_exif(orientation);
-							const auto exif_skip = is_exif_signature(rotate_exif) ? exif_signature.size() : 0u;
-							WebPData chunk_data;
-							chunk_data.bytes = rotate_exif.data() + exif_skip;
-							chunk_data.size = rotate_exif.size() - exif_skip;
-							set_chunk("EXIF", chunk_data);
+							out.data.assign(output_data.bytes, output_data.bytes + output_data.size);
+							WebPDataClear(&output_data);
 						}
-
-						if (!metadata.xmp.empty())
+						else
 						{
-							WebPData chunk_data;
-							chunk_data.bytes = metadata.xmp.data();
-							chunk_data.size = metadata.xmp.size();
-							set_chunk("XMP ", chunk_data);
-						}
-
-						if (metadata_ok)
-						{
-							WebPData output_data;
-							WebPDataInit(&output_data);
-
-							const WebPMuxError err = WebPMuxAssemble(mux.get(), &output_data);
-
-							if (err == WEBP_MUX_OK)
-							{
-								result.data.assign(output_data.bytes, output_data.bytes + output_data.size);
-								WebPDataClear(&output_data);
-							}
+							fail(error::codec_failed,
+							     std::format("webp assembly failed with error {}", static_cast<int>(err)));
 						}
 					}
 				}
-
-				WebPMemoryWriterClear(&memory_writer);
 			}
 
-			WebPPictureFree(&picture);
+			WebPMemoryWriterClear(&memory_writer);
 		}
 
-		return result;
-	}
+		WebPPictureFree(&picture);
 
+		if (failure != error::none) return {failure, std::move(message)};
+		return out;
+	}
 	std::optional<webp_compression> read_webp_compression(const std::span<const std::uint8_t> webp)
 	{
 		// 101 says lossless, and a negative answer an animation or a header that cannot be read.

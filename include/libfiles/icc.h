@@ -11,6 +11,7 @@
 #pragma once
 
 #include "libfiles/decode.h"
+#include "libfiles/result.h"
 #include "libfiles/types.h"
 
 #include <cstdint>
@@ -78,9 +79,11 @@ namespace libfiles
 	// colours decode_options::map_to_srgb shows: each made linear by its own tone curve, taken into sRGB's
 	// primaries, and one sRGB cannot show clipped channel by channel, as colour-managed viewers show such a profile's
 	// colours (relative colorimetric), before sRGB's curve encodes it. pixels and out are bgrx8, bgra8, rgbx16 or
-	// rgba16, the same format and size, and may be the same memory; the fourth channel is left as it was. False, with
-	// nothing written, where icc_maps_to_srgb is false or the format is another.
-	bool map_icc_to_srgb(const image_view& pixels, std::span<const std::uint8_t> profile, const pixel_buffer& out);
+	// rgba16, the same format and size, and may be the same memory; the fourth channel is left as it was. Nothing is
+	// written where it fails: unsupported for another format or a profile icc_maps_to_srgb refuses, invalid_argument
+	// for pixels that are not valid() or memory too narrow for them.
+	result<void> map_icc_to_srgb(const image_view& pixels, std::span<const std::uint8_t> profile,
+	                             const pixel_buffer& out);
 
 	// An edit made to pixels' sRGB rendition - what map_icc_to_srgb gave - carried back into pixels, in the
 	// colours the profile describes, as carry_sdr_edit carries one into an HDR signal: each pixel's light scaled,
@@ -88,8 +91,8 @@ namespace libfiles
 	// 21496-1's offset of 1/64 of white on each side, so near black the edit is added rather than multiplied. A
 	// pixel the edit left as it was comes back exactly as it was, and a colour outside sRGB keeps what of its gamut
 	// the edit does not take. pixels and out are bgrx8, bgra8, rgbx16 or rgba16, the same format and size, and may
-	// be the same memory; before and after are any of those four, of pixels' size. False, with nothing written,
-	// where icc_maps_to_srgb is false or the images do not fit.
-	bool carry_srgb_edit(const image_view& pixels, std::span<const std::uint8_t> profile, const image_view& before,
-	                     const image_view& after, const pixel_buffer& out);
+	// be the same memory; before and after are any of those four, of pixels' size. Nothing is written where it
+	// fails: unsupported as map_icc_to_srgb is, invalid_argument where the images do not fit.
+	result<void> carry_srgb_edit(const image_view& pixels, std::span<const std::uint8_t> profile,
+	                             const image_view& before, const image_view& after, const pixel_buffer& out);
 }

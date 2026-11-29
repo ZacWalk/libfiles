@@ -85,8 +85,21 @@ namespace libfiles
 		read_packet = 1u << 4,
 		// plan_update(): metadata written back into the file.
 		update = 1u << 5,
-		// An encoded image or native document (see encode.h).
-		encode = 1u << 6,
+	};
+
+	// The requested output, not the family a scanner recognised. AVIF and HEIC share an input family.
+	enum class encode_format : std::uint8_t
+	{
+		unknown,
+		bmp,
+		gif,
+		jpeg,
+		png,
+		tiff,
+		webp,
+		jxl,
+		avif,
+		heic,
 	};
 
 	constexpr capability operator|(const capability a, const capability b) noexcept
@@ -199,9 +212,10 @@ namespace libfiles
 	// claims. For a caller that has a name but no bytes - a file's bytes say what it is.
 	file_type file_type_from_extension(std::string_view extension) noexcept;
 
-	// The bytes identify needs to tell every format apart: an MPEG transport stream is known only by sync
-	// bytes repeating every 188 or 192 bytes. Sixteen tell every other format.
-	inline constexpr std::size_t identify_bytes = 576;
+	// The bytes identify needs to tell every format apart: an MPEG transport stream is known only by its
+	// sync bytes, 188, 192 or 204 bytes apart - three from its first packet, or four from anywhere in it
+	// where a capture began mid-packet. Sixteen tell every other format.
+	inline constexpr std::size_t identify_bytes = 816;
 
 	// What a file's first bytes say it is. Signatures that cannot be mistaken come first, then audio and
 	// video, then BMP's two bytes, WordPerfect graphics and PCX. A leading ID3v2 tag reads as MPEG audio:
@@ -212,4 +226,16 @@ namespace libfiles
 	// stream that some taggers put behind one is FLAC. Never throws for a malformed file; unknown when the
 	// stream cannot be read.
 	file_type identify(reader& r);
+
+	// What this build does with a format: its row's capabilities in file_types(), which the codecs the build
+	// holds decide - as version.h's LIBFILES_HAS_* say at compile time. None for unknown.
+	capability supports(file_type type) noexcept;
+	capability supports(image_format format) noexcept;
+
+	// True when this build does all of `what` with the format: supports(image_format::heif, capability::decode)
+	// where it holds libheif.
+	bool supports(file_type type, capability what) noexcept;
+	bool supports(image_format format, capability what) noexcept;
+	// Whether this build has an encoder for the requested output (see encode.h).
+	bool supports(encode_format output) noexcept;
 }

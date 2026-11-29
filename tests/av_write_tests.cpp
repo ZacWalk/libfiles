@@ -63,12 +63,12 @@ namespace
 		if (plan.patchable())
 		{
 			libfiles::memory_stream live(file);
-			libfiles::write_in_place(live, plan);
+			CHECK(libfiles::write_in_place(live, plan));
 			return {live.bytes(), std::move(plan)};
 		}
 
 		libfiles::memory_stream out;
-		if (plan.ok()) libfiles::write_updated(r, plan, out);
+		if (plan.ok()) CHECK(libfiles::write_updated(r, plan, out));
 		return {out.bytes(), std::move(plan)};
 	}
 
@@ -502,7 +502,7 @@ TEST("an avi keeps its info before movi and its packet after")
 
 TEST("an avi packet before movi moves after it")
 {
-	const auto stale = rated(1).serialize({});
+	const auto stale = *rated(1).serialize({});
 	const auto original = make_avi(false, {riff_chunk("_PMX", bytes(stale.begin(), stale.end()))});
 	CHECK_EQ(rating_of(original), 1);
 
@@ -528,7 +528,7 @@ TEST("an avi that continues in further forms takes only what fits")
 	CHECK(!libfiles::plan_update(r, {&meta}).ok());
 
 	// A packet already after movi in the first form is patched.
-	const auto packet = rated(1).serialize({});
+	const auto packet = *rated(1).serialize({});
 	auto with_packet = make_avi(false);
 	const auto chunk = riff_chunk("_PMX", bytes(packet.begin(), packet.end()));
 	with_packet.insert(with_packet.end(), chunk.begin(), chunk.end());
@@ -567,7 +567,7 @@ TEST("an interrupted riff update leaves a file that reads whole")
 	CHECK(plan.patchable());
 
 	recording_stream live(original);
-	libfiles::write_in_place(live, plan);
+	CHECK(libfiles::write_in_place(live, plan));
 	const auto states = interrupted_states(original, live.writes);
 	CHECK(states.size() > 4);
 

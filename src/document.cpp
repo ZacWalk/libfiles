@@ -208,8 +208,8 @@ namespace libfiles
 		return {width, height, storage, stride, false, pixels, palette, transparent};
 	}
 
-	void copy_bgra(const pixel_rows& source, const std::span<std::uint32_t> destination, const std::size_t stride,
-	               const bool bottom_up)
+	result<void> copy_bgra(const pixel_rows& source, const std::span<std::uint32_t> destination,
+	                       const std::size_t stride, const bool bottom_up)
 	{
 		const auto width = static_cast<std::size_t>(source.width);
 		const auto height = static_cast<std::size_t>(source.height);
@@ -219,20 +219,20 @@ namespace libfiles
 		    source.stride < document_row_bytes(source.width, source.storage) ||
 		    source.stride > source.pixels.size() / height)
 		{
-			throw std::invalid_argument("Invalid source pixel storage.");
+			return {error::invalid_argument, "Invalid source pixel storage."};
 		}
 
 		if (stride < width || stride > std::numeric_limits<std::size_t>::max() / height ||
 		    destination.size() < stride * height)
 		{
-			throw std::invalid_argument("Invalid destination pixel storage.");
+			return {error::invalid_argument, "Invalid destination pixel storage."};
 		}
 
 		const auto in_at = reinterpret_cast<std::uintptr_t>(source.pixels.data());
 		const auto out_at = reinterpret_cast<std::uintptr_t>(destination.data());
 		if (in_at < out_at + destination.size_bytes() && out_at < in_at + source.pixels.size())
 		{
-			throw std::invalid_argument("Source and destination pixel storage overlap.");
+			return {error::invalid_argument, "Source and destination pixel storage overlap."};
 		}
 
 		const auto indexed = palette_entries(source.storage) != 0;
@@ -279,7 +279,7 @@ namespace libfiles
 				if (indexed)
 				{
 					if (value >= source.palette.size())
-						throw std::invalid_argument("Image palette index is out of range.");
+						return {error::malformed, "Image palette index is out of range."};
 					const auto index = value;
 					value = source.palette[index];
 					if (source.transparent && index == *source.transparent) value &= 0x00ffffffu;
@@ -292,6 +292,8 @@ namespace libfiles
 				out[x] = value;
 			}
 		}
+
+		return {};
 	}
 }
 

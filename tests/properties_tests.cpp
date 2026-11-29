@@ -446,7 +446,7 @@ TEST("XMP reads into properties by the table, a property present stating it even
 	CHECK(libfiles::properties_from_xmp(libfiles::xmp::meta{}) == libfiles::properties{});
 
 	// A packet's bytes, after the signature a JPEG segment gives them.
-	const std::string text = std::string("http://ns.adobe.com/xap/1.0/\0", 29) + m.serialize();
+	const std::string text = std::string("http://ns.adobe.com/xap/1.0/\0", 29) + *m.serialize();
 	const auto from_bytes = libfiles::properties_from_xmp(
 		std::span(reinterpret_cast<const std::uint8_t*>(text.data()), text.size()));
 	CHECK_STR(from_bytes.artist, "Performer");
@@ -655,14 +655,25 @@ TEST("A file's properties are what its EXIF and IPTC state, under what its packe
 	const auto plan = libfiles::plan_update(original, u);
 	CHECK(plan.ok());
 	libfiles::memory_stream out;
-	libfiles::write_updated(original, plan, out);
+	CHECK(libfiles::write_updated(original, plan, out));
 	const auto file = out.bytes();
 
 	libfiles::reader r(file);
 	const auto p = libfiles::read_properties(r);
-	CHECK_STR(p.title, "From the packet");
-	CHECK_STR(p.description, "Only outside the packet");
-	CHECK_STR(p.city, "Only in IPTC");
+	CHECK(p);
+	CHECK_STR(p.values.title, "From the packet");
+	CHECK_STR(p.values.description, "Only outside the packet");
+	CHECK_STR(p.values.city, "Only in IPTC");
+	auto scanned = libfiles::scan(r);
+	CHECK(libfiles::read_properties(scanned).values == p.values);
+
+	scanned.metadata.xmp = to_bytes(xmp_packet(
+		"<rdf:Description rdf:about='' xmlns:photoshop='http://ns.adobe.com/photoshop/1.0/'>"
+		"<photoshop:Caption xml:lang='fr'>Quai</photoshop:Caption></rdf:Description>"));
+	const auto partial = libfiles::read_properties(scanned);
+	CHECK(!partial);
+	CHECK(partial.code == libfiles::error::malformed);
+	CHECK_STR(partial.values.city, "Only in IPTC");
 
 	// A property the packet states in another form than its schema gives costs the file nothing else.
 	packet.set_property(ns::dc, "subject", "simple");
@@ -671,20 +682,31 @@ TEST("A file's properties are what its EXIF and IPTC state, under what its packe
 	const auto mismatched_plan = libfiles::plan_update(again, u);
 	CHECK(mismatched_plan.ok());
 	libfiles::memory_stream mismatched_out;
-	libfiles::write_updated(again, mismatched_plan, mismatched_out);
+	CHECK(libfiles::write_updated(again, mismatched_plan, mismatched_out));
 	const auto mismatched_file = mismatched_out.bytes();
 
 	libfiles::reader mismatched(mismatched_file);
 	const auto q = libfiles::read_properties(mismatched);
-	CHECK_STR(q.title, "From the packet");
-	CHECK_STR(q.description, "Only outside the packet");
-	CHECK_STR(q.city, "Only in IPTC");
+	CHECK(q);
+	CHECK_STR(q.values.title, "From the packet");
+	CHECK_STR(q.values.description, "Only outside the packet");
+	CHECK_STR(q.values.city, "Only in IPTC");
 
 	// Not a file libfiles reads, and too short to be one: no properties.
 	const bytes text = to_bytes("plain text, not a picture or a recording at all");
 	libfiles::reader not_media(text);
-	CHECK(libfiles::read_properties(not_media) == libfiles::properties{});
+	CHECK(libfiles::read_properties(not_media).code == libfiles::error::unsupported);
 	const bytes two = {0xFF, 0xD8};
 	libfiles::reader tiny(two);
-	CHECK(libfiles::read_properties(tiny) == libfiles::properties{});
+	CHECK(libfiles::read_properties(tiny).code == libfiles::error::truncated);
+
+	class unreadable final : public libfiles::stream
+	{
+	public:
+		std::uint64_t size() override { return 64; }
+		std::size_t read(std::uint64_t, void*, std::size_t) override { return 0; }
+	};
+	unreadable broken;
+	libfiles::reader failed(broken);
+	CHECK(libfiles::read_properties(failed).code == libfiles::error::read_failed);
 }

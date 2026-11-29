@@ -90,6 +90,22 @@ TEST("PQ keeps its midtones and rolls its highlights into white")
 	               hdr_mapping::evaluate(source, 0.6, 0.6, 0.6)[0]) < 1e-12);
 }
 
+TEST("PQ turns signal into light and back, and BT.2390 rolls highlights into the target's peak")
+{
+	for (const auto nits : {0.0, 1.0, 100.0, 203.0, 1000.0, 10000.0})
+	{
+		CHECK(std::abs(libfiles::pq_from_nits(nits) - pq_signal(nits)) < 1e-12);
+		CHECK(std::abs(libfiles::pq_to_nits(pq_signal(nits)) - nits) < nits * 1e-9 + 1e-9);
+	}
+
+	const auto source = libfiles::pq_from_nits(1000.0);
+	const auto target = libfiles::pq_from_nits(203.0);
+	const auto knee = 1.5 * target / source - 0.5;
+	CHECK(std::abs(libfiles::bt2390_eetf(knee * source * 0.5, source, target) - knee * source * 0.5) < 1e-12);
+	CHECK(std::abs(libfiles::bt2390_eetf(source, source, target) - target) < 1e-12);
+	CHECK(libfiles::bt2390_eetf(target * 0.5, target, source) == target * 0.5);
+}
+
 TEST("HLG puts its peak on white and its reference white at a quarter of white's light")
 {
 	const auto source = bt2100(hdr_transfer::hlg);
@@ -146,8 +162,8 @@ namespace
 
 		libfiles::image_view view() const
 		{
-			return {reinterpret_cast<const std::uint8_t*>(samples.data()), std::size_t{8} * width, width, height,
-			        libfiles::pixel_format::rgbx16};
+			return test_build::view_of(samples.data(), std::size_t{8} * width, width, height,
+			                           libfiles::pixel_format::rgbx16);
 		}
 
 		libfiles::pixel_buffer buffer()
@@ -229,7 +245,13 @@ TEST("An SDR edit carried into an HDR signal scales each pixel's light as it sca
 
 	// Renditions of another size are refused.
 	const auto small = greys({100.0});
-	CHECK(!libfiles::carry_sdr_edit(signal.view(), hdr, small.view(), small.view(), out.buffer()));
+	CHECK(libfiles::carry_sdr_edit(signal.view(), hdr, small.view(), small.view(), out.buffer()).error() ==
+	      libfiles::error::invalid_argument);
+	// And a signal of eight bits, which is no HDR signal.
+	auto eight_bits = signal.view();
+	eight_bits.format = libfiles::pixel_format::bgrx8;
+	CHECK(libfiles::carry_sdr_edit(eight_bits, hdr, small.view(), small.view(), out.buffer()).error() ==
+	      libfiles::error::unsupported);
 }
 
 TEST("ISO 21496-1's gain map metadata reads back as it was written, one channel or three")

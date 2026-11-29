@@ -1,14 +1,26 @@
 # dav1d, libheif's AV1 decoder and FFmpeg's, fetched as the release archive at its SHA-256
 # (cmake/dd-dependencies.json) and built by this recipe as libfiles::dav1d. The source list, the
 # configuration its own build generates and the four files that compile its templates at 8 and 16 bits -
-# all in cmake/dav1d/ - are Diffractor's, which shipped them; the fetched tree is upstream's own,
-# unmodified. heif.cmake includes this.
+# all in cmake/dav1d/ - are Diffractor's, which shipped them, but for the aarch64 sources and
+# configuration, which are libfiles'; the fetched tree is upstream's own, unmodified. heif.cmake includes
+# this.
 #
 # On x86-64 and x86 with NASM, its assembly is built with Diffractor's configuration: cmake/dav1d/x86/
 # config.h, which reads _M_AMD64 and so takes the 32-bit C paths beside 64-bit assembly under GCC, and
 # without unistd.h cannot count processors there, so decodes on one thread, as Diffractor's build did;
-# and a config.asm for Windows' object formats or for ELF. Elsewhere, and without NASM,
-# cmake/dav1d/generic/config.h builds its C alone.
+# and a config.asm for Windows' object formats or for ELF.
+#
+# On ARM64 with GCC or Clang, on Linux and Apple's platforms, its aarch64 assembly is built: GAS-syntax
+# .S files the compiler preprocesses and assembles - Neon, with dot-product, int8 matrix multiply and SVE2
+# variants that dav1d chooses among at run time - with cmake/dav1d/aarch64/config.h, which its own meson
+# wrote and which counts processors, so decodes on as many threads as it is allowed. That configuration
+# expects an assembler that knows Armv8.6-A and those extensions' directives, so the recipe first asks the
+# compiler to assemble them. MSVC cannot assemble GAS syntax - dav1d's own build turns it into armasm64's
+# with gas-preprocessor.pl, a Perl tool libfiles does not take on - so an MSVC build for ARM64 builds
+# dav1d's C.
+#
+# Elsewhere - an MSVC build for ARM64, an assembler that fails that check, other platforms and
+# architectures, and x86 without NASM - cmake/dav1d/generic/config.h builds its C alone.
 
 include_guard(GLOBAL)
 include("${CMAKE_CURRENT_LIST_DIR}/../.dd/dependencies.cmake")
@@ -63,14 +75,57 @@ set(_lf_dav1d_templates
     tmpl16.c tmpl16b.c tmpl8.c tmpl8b.c)
 list(TRANSFORM _lf_dav1d_templates PREPEND "${_lf_dav1d_cmake}/")
 
+# What dav1d's meson.build builds for aarch64 at 8 and 16 bits. The other .S files beside these are
+# included by them.
+set(_lf_dav1d_aarch64
+    src/arm/cpu.c src/arm/64/itx.S src/arm/64/looprestoration_common.S src/arm/64/msac.S src/arm/64/refmvs.S
+    src/arm/64/cdef.S src/arm/64/filmgrain.S src/arm/64/ipred.S src/arm/64/loopfilter.S
+    src/arm/64/looprestoration.S src/arm/64/mc.S src/arm/64/mc_dotprod.S src/arm/64/cdef16.S
+    src/arm/64/filmgrain16.S src/arm/64/ipred16.S src/arm/64/itx16.S src/arm/64/loopfilter16.S
+    src/arm/64/looprestoration16.S src/arm/64/mc16.S src/arm/64/mc16_sve.S)
+list(TRANSFORM _lf_dav1d_aarch64 PREPEND "${_lf_dav1d_src}/")
+
 set(_lf_dav1d_asm_build OFF)
 if(_lf_x86 AND CMAKE_ASM_NASM_COMPILER_LOADED)
     set(_lf_dav1d_asm_build ON)
 endif()
 
+set(_lf_dav1d_aarch64_build OFF)
+if(_lf_arm64 AND NOT MSVC AND (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE))
+    # The directives and an instruction of each extension the configuration says the assembler takes, a
+    # statement each, as check_c_source_compiles would turn an escaped newline into a real one.
+    include(CheckCSourceCompiles)
+    check_c_source_compiles("
+        __asm__(\".arch armv8.6-a+crc\");
+        __asm__(\".arch_extension dotprod\");
+        __asm__(\".arch_extension i8mm\");
+        __asm__(\".arch_extension sve\");
+        __asm__(\".arch_extension sve2\");
+        __asm__(\"udot v0.4s, v0.16b, v0.16b\");
+        __asm__(\"usdot v0.4s, v0.16b, v0.16b\");
+        __asm__(\"whilelt p0.s, x0, x1\");
+        __asm__(\"sqrdmulh z0.s, z0.s, z0.s\");
+        int main(void) { return 0; }" LIBFILES_DAV1D_AARCH64_ASSEMBLER)
+
+    if(LIBFILES_DAV1D_AARCH64_ASSEMBLER)
+        set(_lf_dav1d_aarch64_build ON)
+        enable_language(ASM)
+    else()
+        message(STATUS "libfiles: the assembler lacks Armv8.6-A's directives, so dav1d is built without its assembly")
+    endif()
+endif()
+
 if(_lf_dav1d_asm_build)
     add_library(libfiles-dav1d STATIC ${_lf_dav1d_sources} ${_lf_dav1d_templates} ${_lf_dav1d_x86})
     target_include_directories(libfiles-dav1d PRIVATE "${_lf_dav1d_cmake}/x86")
+elseif(_lf_dav1d_aarch64_build)
+    add_library(libfiles-dav1d STATIC ${_lf_dav1d_sources} ${_lf_dav1d_templates} ${_lf_dav1d_aarch64})
+    target_include_directories(libfiles-dav1d PRIVATE "${_lf_dav1d_cmake}/aarch64")
+
+    # As dav1d's meson.build defines it on Linux, for the thread affinity its configuration reads there.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_compile_definitions(libfiles-dav1d PRIVATE $<$<COMPILE_LANGUAGE:C>:_GNU_SOURCE>)
+    endif()
 else()
     add_library(libfiles-dav1d STATIC ${_lf_dav1d_sources} ${_lf_dav1d_templates})
     target_include_directories(libfiles-dav1d PRIVATE "${_lf_dav1d_cmake}/generic")

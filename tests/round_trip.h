@@ -155,13 +155,13 @@ namespace test_build
 
 		round_trip out;
 		libfiles::memory_stream rewritten;
-		libfiles::write_updated(r, plan, rewritten);
+		CHECK(libfiles::write_updated(r, plan, rewritten));
 		out.rewritten = rewritten.bytes();
 
 		if (plan.patchable())
 		{
 			libfiles::memory_stream live(original);
-			libfiles::write_in_place(live, plan);
+			CHECK(libfiles::write_in_place(live, plan));
 			out.patched = live.bytes();
 		}
 
@@ -236,6 +236,8 @@ namespace test_build
 		if (trip.patched) CHECK(*trip.patched == trip.rewritten);
 
 		libfiles::reader r(trip.rewritten);
-		CHECK_STR(named(libfiles::read_properties(r).title), named("Packet title"));
+		const auto read = libfiles::read_properties(r);
+		CHECK(read);
+		CHECK_STR(named(read.values.title), named("Packet title"));
 	}
 }

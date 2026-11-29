@@ -93,7 +93,7 @@ namespace
 
 	bytes xmp_object(const libfiles::xmp::meta& meta)
 	{
-		const auto packet = meta.serialize({});
+		const auto packet = *meta.serialize({});
 		return object(xmp_id, bytes(packet.begin(), packet.end()));
 	}
 
@@ -174,12 +174,12 @@ namespace
 		if (plan.patchable())
 		{
 			libfiles::memory_stream live(file);
-			libfiles::write_in_place(live, plan);
+			CHECK(libfiles::write_in_place(live, plan));
 			return {live.bytes(), std::move(plan)};
 		}
 
 		libfiles::memory_stream out;
-		if (plan.ok()) libfiles::write_updated(r, plan, out);
+		if (plan.ok()) CHECK(libfiles::write_updated(r, plan, out));
 		return {out.bytes(), std::move(plan)};
 	}
 
@@ -471,7 +471,7 @@ TEST("an interrupted asf update leaves a file that reads whole")
 	CHECK(plan.patchable());
 
 	recording_stream live(original);
-	libfiles::write_in_place(live, plan);
+	CHECK(libfiles::write_in_place(live, plan));
 
 	const auto states = interrupted_states(original, live.writes);
 	CHECK(states.size() > 4);

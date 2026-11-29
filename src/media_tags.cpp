@@ -892,7 +892,7 @@ namespace libfiles::detail
 			case field::keywords: add_keywords(p.keywords, text, ",;"); break;
 			case field::categories: add_keywords(p.keywords, text, ";"); break;
 			case field::rating:
-				if (const auto stars = stars_of(one)) p.rating = *stars;
+				if (const auto stars = stars_of(one)) p.rating = stars;
 				break;
 			case field::percent_rating:
 				if (const auto percent = parse_count(one); percent && stars_from_percent(*percent) > 0)
@@ -922,7 +922,7 @@ namespace libfiles::detail
 				if (const auto n = number_and_total(one).first; n > 0 && (!lacking || p.episode == 0)) p.episode = n;
 				break;
 			case field::media_kind:
-				if (const auto n = parse_count(one); n && (!lacking || !p.media_kind)) p.media_kind = *n;
+				if (const auto n = parse_count(one); n && (!lacking || !p.media_kind)) p.media_kind = n;
 				break;
 			case field::location:
 			{

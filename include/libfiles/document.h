@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include "libfiles/result.h"
 #include "libfiles/scan.h"
 
 #include <functional>
@@ -154,10 +155,12 @@ namespace libfiles
 	};
 
 	// The rows as BGRA pixels, stride pixels apart, top-down unless bottom_up: indexed storage through its
-	// palette, the transparent index's alpha cleared; and storage without alpha opaque. Throws
-	// std::invalid_argument for rows that do not hold what they describe, an index past the palette, or a
-	// destination too small for them or overlapping them.
-	void copy_bgra(const pixel_rows& source, std::span<std::uint32_t> destination, std::size_t stride, bool bottom_up);
+	// palette, the transparent index's alpha cleared; and storage without alpha opaque. Fails, with nothing
+	// written, with invalid_argument for rows that do not hold what they describe or a destination too small
+	// for them or overlapping them; and with malformed for an index past the palette, the pixels before it
+	// written.
+	result<void> copy_bgra(const pixel_rows& source, std::span<std::uint32_t> destination, std::size_t stride,
+	                       bool bottom_up);
 
 	// A frame decoded whole: as document_frame describes it, with its rows - top-down and four-byte aligned -
 	// and its palette, owned.

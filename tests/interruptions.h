@@ -114,7 +114,7 @@ namespace test_build
 		if (!plan.patchable()) return {};
 
 		recording_stream live(original);
-		libfiles::write_in_place(live, plan);
+		CHECK(libfiles::write_in_place(live, plan));
 		return interrupted_states(original, live.writes);
 	}
 }

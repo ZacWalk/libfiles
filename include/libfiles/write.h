@@ -10,6 +10,7 @@
 #pragma once
 
 #include "libfiles/reader.h"
+#include "libfiles/result.h"
 #include "libfiles/scan.h"
 #include "libfiles/stream.h"
 #include "libfiles/types.h"
@@ -18,20 +19,12 @@
 #include <cstdint>
 #include <optional>
 #include <span>
-#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace libfiles
 {
-	// Thrown when a stream refuses a write or a flush.
-	class write_error : public std::runtime_error
-	{
-	public:
-		using std::runtime_error::runtime_error;
-	};
-
 	// The bytes [offset, offset + length) of the source, replaced by data. A length of zero inserts.
 	struct replacement
 	{
@@ -88,7 +81,7 @@ namespace libfiles
 		// As XMP writes dates: "YYYY-MM-DDThh:mm:ss".
 		std::optional<std::string> date_original;
 		std::optional<std::string> date_digitized;
-		// As XMP writes GPS coordinates: "DDD,MM,SSk" or "DDD,MM.mmk".
+		// As XMP writes GPS coordinates: "DDD,MM,SSk" or "DDD,MM.mmk". Empty takes the coordinate and its reference out.
 		std::optional<std::string> gps_latitude;
 		std::optional<std::string> gps_longitude;
 		// The orientation, 1 to 8 as EXIF numbers them: a photo's EXIF orientation. A HEIF is turned as it shows -
@@ -124,7 +117,9 @@ namespace libfiles
 		metadata_update(const xmp::meta* packet) : xmp(packet) {}
 
 		// The packet, serialized here in the form and place the container needs. Null leaves the
-		// file's XMP as it is.
+		// file's XMP as it is. A packet whose status() is a failure - rejected whole as it was parsed, or
+		// an edit that could not be made - is refused, and the plan's error says why, so a packet that lost
+		// what the file's held is never written over it.
 		const xmp::meta* xmp = nullptr;
 		legacy_edits legacy;
 		// For a JPEG XL that keeps its XMP or EXIF in a Brotli-compressed box: an explicitly supplied
@@ -168,10 +163,16 @@ namespace libfiles
 	// and flushed first, as bytes nothing refers to yet; then the patches, a step at a time, each step
 	// flushed before the next. The planner orders the steps so that an interruption at any point leaves
 	// a file that reads whole: what makes the appended bytes part of the file comes before what makes
-	// them the ones read.
-	void write_in_place(writable_stream& file, const write_plan& plan);
+	// them the ones read. Fails with invalid_argument for a plan that is not ok() or not patchable(),
+	// changed where the file is no longer the size it was planned from, and write_failed where the stream
+	// refuses a write or a flush - the file as the steps written so far leave it.
+	result<void> write_in_place(writable_stream& file, const write_plan& plan);
 
 	// Writes the updated file to destination in one pass over the source, from offset 0, cuts the
-	// destination to the result's size and flushes it. The destination must not be the source.
-	void write_updated(reader& source, const write_plan& plan, writable_stream& destination);
+	// destination to the result's size and flushes it. The destination must not be the source. Fails with
+	// invalid_argument for a plan that is not ok(), changed where the source is no longer the size it was
+	// planned from, read_failed where it cannot be read, and write_failed where the destination refuses a
+	// write, a resize or a flush; the source is never touched, and a failed destination is the caller's to
+	// discard.
+	result<void> write_updated(reader& source, const write_plan& plan, writable_stream& destination);
 }

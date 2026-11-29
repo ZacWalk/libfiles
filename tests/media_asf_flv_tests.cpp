@@ -1179,7 +1179,7 @@ TEST("media asf reads the categories, rating, title and date its writer wrote")
 	const auto plan = libfiles::plan_update(r, u);
 	CHECK(plan.ok());
 	libfiles::memory_stream written;
-	libfiles::write_updated(r, plan, written);
+	CHECK(libfiles::write_updated(r, plan, written));
 
 	const auto s = scan(written.bytes());
 	CHECK(s.success);
@@ -1974,7 +1974,7 @@ TEST("media flv reads the packet its writer wrote")
 	const auto plan = libfiles::plan_update(r, {&meta});
 	CHECK(plan.ok());
 	libfiles::memory_stream written;
-	libfiles::write_updated(r, plan, written);
+	CHECK(libfiles::write_updated(r, plan, written));
 
 	const auto s = scan(written.bytes());
 	CHECK(s.success);
@@ -2008,7 +2008,7 @@ TEST("asf writes the creators as its author when an edit names no artist, and on
 	const auto plan = libfiles::plan_update(r, u);
 	CHECK(plan.ok());
 	libfiles::memory_stream written;
-	libfiles::write_updated(r, plan, written);
+	CHECK(libfiles::write_updated(r, plan, written));
 
 	const auto s = scan(written.bytes());
 	CHECK(s.success);

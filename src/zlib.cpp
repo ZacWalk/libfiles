@@ -190,11 +190,13 @@ namespace libfiles::detail
 					symbol -= 257;
 					if (symbol >= 29) throw inflate_failure{};
 
+					// NOLINTNEXTLINE(bugprone-misplaced-widening-cast): at most 258, as the tables give
 					const auto len = static_cast<std::size_t>(length_base[symbol] + bits(s, length_extra[symbol]));
 
 					symbol = decode(s, distance_code);
 					if (symbol >= 30) throw inflate_failure{};
 
+					// NOLINTNEXTLINE(bugprone-misplaced-widening-cast): at most 32768, as the tables give
 					const auto distance = static_cast<std::size_t>(distance_base[symbol] +
 					                                               bits(s, distance_extra[symbol]));
 

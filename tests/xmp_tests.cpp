@@ -210,8 +210,17 @@ TEST("xmp drops an alias whose actual property exists")
 TEST("xmp rejects an alias to x-default that has its own language")
 {
 	xmp::meta m;
-	CHECK_THROWS(m.parse(packet("<photoshop:Caption xml:lang='fr'>Quai</photoshop:Caption>")));
+	CHECK(!m.parse(packet("<photoshop:Caption xml:lang='fr'>Quai</photoshop:Caption>")));
 	CHECK(m.empty());
+	CHECK(m.status().error() == libfiles::error::malformed);
+	CHECK(!m.status().message().empty());
+
+	// A packet parsed whole, or a clear, starts the packet's status anew.
+	CHECK(m.parse(packet("<dc:format>image/png</dc:format>")));
+	CHECK(m.status());
+	CHECK(!m.parse(packet("<photoshop:Caption xml:lang='fr'>Quai</photoshop:Caption>")));
+	m.clear();
+	CHECK(m.status());
 }
 
 TEST("xmp writes through an alias")
@@ -283,23 +292,40 @@ TEST("xmp appends and counts array items")
 	CHECK(m.get_array_item(ns::dc, "subject", 2, &value));
 	CHECK_STR(value, "b");
 	CHECK(!m.get_array_item(ns::dc, "subject", 3, &value));
-	CHECK_THROWS(m.get_array_item(ns::dc, "subject", 0, &value));
+	CHECK(m.status());
+	// An index the toolkit throws for is kept in the status, as a failed edit is.
+	CHECK(!m.get_array_item(ns::dc, "subject", 0, &value));
+	CHECK(m.status().error() == libfiles::error::invalid_argument);
+	m.clear();
 
 	m.set_composite(ns::dc, "creator", xmp::array_is_ordered);
 	xmp::option_bits options = 0;
 	CHECK(m.get_property(ns::dc, "creator", nullptr, &options));
 	CHECK(xmp::is_ordered(options));
 	CHECK_EQ(m.count_array_items(ns::dc, "creator"), 0);
-	CHECK_THROWS(m.append_array_item(ns::dc, "description", 0, "x"));
+	CHECK(!m.append_array_item(ns::dc, "description", 0, "x"));
+	CHECK(m.status().error() == libfiles::error::invalid_argument);
 }
 
 TEST("xmp refuses a value for a composite and replaces with delete_existing")
 {
 	auto m = parsed(packet("<tiff:Orientation>6</tiff:Orientation><dc:title>T</dc:title>"));
-	CHECK_THROWS(m.set_property(ns::dc, "title", "plain"));
+	CHECK(!m.set_property(ns::dc, "title", "plain"));
+	const auto first = std::string(m.status().message());
+	CHECK(!first.empty());
 
-	m.set_property(ns::tiff, "Orientation", "1", xmp::delete_existing);
+	CHECK(m.set_property(ns::tiff, "Orientation", "1", xmp::delete_existing));
 	CHECK_STR(get(m, ns::tiff, "Orientation"), "1");
+
+	// The status keeps the first failure, through later edits that succeed or fail.
+	CHECK(!m.set_property("http://unregistered.example/", "x", "y"));
+	CHECK(!m.status());
+	CHECK_STR(std::string(m.status().message()), first);
+
+	// Nor is the packet serialized as though the edit were made.
+	const auto refused = m.serialize();
+	CHECK(!refused);
+	CHECK_STR(std::string(refused.message()), first);
 }
 
 TEST("xmp deletes a property and an emptied schema")
@@ -492,20 +518,20 @@ TEST("xmp serializes in the toolkit's layout")
 	m.set_localized_text(ns::dc, "title", "", "x-default", "A & <B>");
 	m.append_array_item(ns::dc, "subject", xmp::value_is_array, "tag");
 
-	const auto sidecar = m.serialize({.omit_packet_wrapper = true});
+	const auto sidecar = *m.serialize({.omit_packet_wrapper = true});
 	CHECK(sidecar.starts_with("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\""));
 	CHECK(sidecar.find("<xmp:Rating>4</xmp:Rating>") != std::string::npos);
 	CHECK(sidecar.find("<rdf:li xml:lang=\"x-default\">A &amp; &lt;B&gt;</rdf:li>") != std::string::npos);
 	CHECK(sidecar.find("xpacket") == std::string::npos);
 
-	const auto wrapped = m.serialize();
+	const auto wrapped = *m.serialize();
 	CHECK(wrapped.starts_with("<?xpacket begin=\"\xEF\xBB\xBF\""));
 	CHECK(wrapped.ends_with("<?xpacket end=\"w\"?>"));
 
-	const auto compact = m.serialize({.use_compact_format = true});
+	const auto compact = *m.serialize({.use_compact_format = true});
 	CHECK(compact.find("xmp:Rating=\"4\"") != std::string::npos);
 
-	const auto exact = m.serialize({.exact_packet_length = true, .padding = 4096});
+	const auto exact = *m.serialize({.exact_packet_length = true, .padding = 4096});
 	CHECK_EQ(exact.size(), std::size_t{4096});
 
 	for (const auto& text : {sidecar, wrapped, compact, exact})
@@ -526,7 +552,7 @@ TEST("xmp round-trips structs, qualifiers and URIs")
 
 	for (const auto compact : {false, true})
 	{
-		const auto back = parsed(original.serialize({.use_compact_format = compact}));
+		const auto back = parsed(*original.serialize({.use_compact_format = compact}));
 		CHECK_STR(dump(back), dump(original));
 	}
 }
@@ -538,7 +564,7 @@ TEST("xmp keeps a value's control characters escaped")
 	               "a\tb\x01"
 	               "c");
 	CHECK_STR(get(m, ns::xmp, "Label"), "a\tb c");
-	CHECK(m.serialize().find("a&#x9;b c") != std::string::npos);
+	CHECK(m.serialize()->find("a&#x9;b c") != std::string::npos);
 }
 
 // The about name and the namespace URIs are read from attributes, so they may hold what an attribute
@@ -559,12 +585,12 @@ TEST("xmp writes its about name and namespace URIs escaped")
 
 	for (const auto compact : {false, true})
 	{
-		const auto back = parsed(original.serialize({.use_compact_format = compact}));
+		const auto back = parsed(*original.serialize({.use_compact_format = compact}));
 		CHECK_STR(back.about(), original.about());
 		CHECK_STR(dump(back), dump(original));
 	}
 
-	const auto exact = parsed(original.serialize({.exact_packet_length = true, .padding = 4096}));
+	const auto exact = parsed(*original.serialize({.exact_packet_length = true, .padding = 4096}));
 	CHECK_STR(exact.about(), original.about());
 	CHECK_STR(dump(exact), dump(original));
 }
@@ -572,7 +598,12 @@ TEST("xmp writes its about name and namespace URIs escaped")
 TEST("xmp refuses malformed paths and unregistered schemas")
 {
 	const xmp::meta m;
-	CHECK_THROWS(m.exists("http://unregistered.example/", "x"));
-	CHECK_THROWS(m.exists(ns::dc, "title[x]"));
-	CHECK_THROWS(m.exists(ns::dc, ""));
+	CHECK(!m.exists("http://unregistered.example/", "x"));
+	CHECK(!m.exists(ns::dc, "title[x]"));
+	CHECK(!m.exists(ns::dc, ""));
+	CHECK_EQ(m.count_array_items(ns::dc, "title[x]"), 0);
+	// The first is kept, so a packet read with a path that names nothing is not written as though it were whole.
+	CHECK(m.status().error() == libfiles::error::invalid_argument);
+	CHECK_STR(std::string(m.status().message()), "Unregistered schema namespace URI");
+	CHECK(!m.serialize());
 }

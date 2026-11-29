@@ -11,6 +11,7 @@
 #include "libfiles/encode.h"
 #include "libfiles/exif.h"
 #include "encode_internal.h"
+#include "pixels_internal.h"
 
 #include <jxl/decode.h>
 #include <jxl/encode.h>
@@ -71,17 +72,21 @@ namespace libfiles
 		// already red first, which are kept as they are, the opaque fourth channel dropped.
 		std::vector<std::uint8_t> to_rgb(const image_view& image, const std::size_t channels)
 		{
+			const auto width = static_cast<std::size_t>(image.width);
+			const auto height = static_cast<std::size_t>(image.height);
+
 			if (is_wide(image.format))
 			{
-				const auto row_samples = std::size_t{image.width} * channels;
-				std::vector<std::uint8_t> rgb(row_samples * 2 * image.height);
+				const auto row_samples = width * channels;
+				std::vector<std::uint8_t> rgb(row_samples * 2 * height);
 
-				for (std::uint32_t y = 0; y < image.height; ++y)
+				for (auto y = 0; y < image.height; ++y)
 				{
-					const auto* src = reinterpret_cast<const std::uint16_t*>(image.pixels + image.stride * y);
-					auto* dst = reinterpret_cast<std::uint16_t*>(rgb.data()) + row_samples * y;
+					const auto* src = reinterpret_cast<const std::uint16_t*>(detail::row_of(image, y));
+					auto* dst = reinterpret_cast<std::uint16_t*>(rgb.data()) +
+					            row_samples * static_cast<std::size_t>(y);
 
-					for (std::uint32_t x = 0; x < image.width; ++x, src += 4, dst += channels)
+					for (std::size_t x = 0; x < width; ++x, src += 4, dst += channels)
 					{
 						std::memcpy(dst, src, channels * 2);
 					}
@@ -90,15 +95,15 @@ namespace libfiles
 				return rgb;
 			}
 
-			const auto row_bytes = std::size_t{image.width} * channels;
-			std::vector<std::uint8_t> rgb(row_bytes * image.height);
+			const auto row_bytes = width * channels;
+			std::vector<std::uint8_t> rgb(row_bytes * height);
 
-			for (std::uint32_t y = 0; y < image.height; ++y)
+			for (auto y = 0; y < image.height; ++y)
 			{
-				const auto* src = image.pixels + image.stride * y;
-				auto* dst = rgb.data() + row_bytes * y;
+				const auto* src = detail::row_of(image, y);
+				auto* dst = rgb.data() + row_bytes * static_cast<std::size_t>(y);
 
-				for (std::uint32_t x = 0; x < image.width; ++x, src += 4, dst += channels)
+				for (std::size_t x = 0; x < width; ++x, src += 4, dst += channels)
 				{
 					dst[0] = src[2];
 					dst[1] = src[1];
@@ -109,7 +114,6 @@ namespace libfiles
 
 			return rgb;
 		}
-
 		// The 'Exif' box's contents: the offset of the TIFF header within what follows, here none, then the
 		// TIFF stream without the signature a JPEG's APP1 begins with. Its orientation is made the
 		// codestream's, which a JPEG XL reader follows whatever the EXIF says.
@@ -268,8 +272,8 @@ namespace libfiles
 			JxlBasicInfo info;
 			JxlEncoderInitBasicInfo(&info);
 			const auto bits = is_wide(image.format) ? 16u : 8u;
-			info.xsize = image.width;
-			info.ysize = image.height;
+			info.xsize = static_cast<std::uint32_t>(image.width);
+			info.ysize = static_cast<std::uint32_t>(image.height);
 			info.bits_per_sample = bits;
 			info.exponent_bits_per_sample = 0;
 			info.num_color_channels = 3;
@@ -386,37 +390,26 @@ namespace libfiles
 		}
 	}
 
-	encoded encode_jxl(const image_view& image, const std::uint16_t orientation, const embedded_metadata& metadata,
-	                   const jxl_options& options)
+	result<encoded> encode_jxl(const image_view& image, const embedded_metadata& metadata, const jxl_options& options)
 	{
-		encoded result;
-
 		if (image.format != pixel_format::bgrx8 && image.format != pixel_format::bgra8 && !is_wide(image.format))
-		{
-			result.notes.emplace_back("libfiles encodes JPEG XL from bgrx8, bgra8, rgbx16 or rgba16 pixels only");
-			return result;
-		}
+			return {error::unsupported, "libfiles encodes JPEG XL from bgrx8, bgra8, rgbx16 or rgba16 pixels only"};
+
+		if (!image.valid()) return {error::invalid_argument, "the image has no pixels to encode"};
 
 		const auto pixel_bytes = is_wide(image.format) ? std::size_t{8} : std::size_t{4};
-
-		if (!image.pixels || image.width == 0 || image.height == 0 || image.stride < pixel_bytes * image.width)
-		{
-			result.notes.emplace_back("the image has no pixels to encode");
-			return result;
-		}
-
 		const std::size_t channels = image.format == pixel_format::bgra8 || image.format == pixel_format::rgba16 ? 4
 		                                                                                                         : 3;
 
-		if (image.height >
-		    std::numeric_limits<std::size_t>::max() / (std::size_t{image.width} * channels * pixel_bytes))
+		if (static_cast<std::size_t>(image.height) >
+		    std::numeric_limits<std::size_t>::max() / (static_cast<std::size_t>(image.width) * channels * pixel_bytes))
 		{
-			result.notes.emplace_back("the image is too large to encode as JPEG XL here");
-			return result;
+			return {error::resource_limit, "the image is too large to encode as JPEG XL here"};
 		}
 
 		// JxlOrientation numbers its turns as EXIF does.
-		const auto turn = orientation >= 1 && orientation <= 8 ? orientation : std::uint16_t{1};
+		const auto turn = detail::orientation_of(image);
+		encoded out;
 
 		try
 		{
@@ -428,46 +421,45 @@ namespace libfiles
 			                                                    max_worker_threads)));
 
 			auto encoded = attempt(image, rgb, channels, static_cast<JxlOrientation>(turn), metadata, exif, options,
-			                       !metadata.icc.empty(), runner.get(), result.notes);
+			                       !metadata.icc.empty(), runner.get(), out.notes);
 
 			if (encoded.icc_refused)
 			{
 				// A profile libjxl cannot read, or one for other pixels - CMYK or grey - than the RGB here.
-				result.notes.emplace_back("libjxl refused the ICC profile, so the image is written as sRGB");
+				out.notes.emplace_back("libjxl refused the ICC profile, so the image is written as sRGB");
 				encoded = attempt(image, rgb, channels, static_cast<JxlOrientation>(turn), metadata, exif, options,
-				                  false, runner.get(), result.notes);
+				                  false, runner.get(), out.notes);
 			}
 
-			result.data = std::move(encoded.data);
+			out.data = std::move(encoded.data);
+		}
+		catch (const std::bad_alloc&)
+		{
+			return {error::resource_limit, "not enough memory to encode the JPEG XL"};
 		}
 		catch (const std::exception& e)
 		{
-			// Out of memory, most likely, for the RGB copy or the output.
-			result.data.clear();
-			result.notes.push_back(std::format("the JPEG XL could not be encoded: {}", e.what()));
+			return {error::codec_failed, std::format("the JPEG XL could not be encoded: {}", e.what())};
 		}
 
-		return result;
+		if (out.data.empty()) return {error::codec_failed, joined(out.notes)};
+		return out;
 	}
 
-	encoded transcode_jpeg_to_jxl(const std::span<const std::uint8_t> jpeg, const int effort)
+	result<encoded> transcode_jpeg_to_jxl(const std::span<const std::uint8_t> jpeg, const int effort)
 	{
-		encoded result;
+		encoded out;
 
 		try
 		{
 			const std::unique_ptr<JxlEncoder, encoder_destroy> encoder(JxlEncoderCreate(nullptr));
 			auto* const enc = encoder.get();
 
-			if (!enc)
-			{
-				result.notes.emplace_back("could not create a libjxl encoder");
-				return result;
-			}
+			if (!enc) return {error::resource_limit, "could not create a libjxl encoder"};
 
-			const auto fail = [&result, enc](const char* step)
+			const auto fail = [&out, enc](const char* step)
 			{
-				result.notes.push_back(std::format("libjxl failed to {}: {}", step, describe(JxlEncoderGetError(enc))));
+				out.notes.push_back(std::format("libjxl failed to {}: {}", step, describe(JxlEncoderGetError(enc))));
 			};
 
 			const std::unique_ptr<void, runner_destroy> runner(
@@ -487,13 +479,14 @@ namespace libfiles
 			        JXL_ENC_SUCCESS)
 			{
 				fail("take its settings");
-				return result;
+				return {error::codec_failed, joined(out.notes)};
 			}
 
 			if (JxlEncoderAddJPEGFrame(settings, jpeg.data(), jpeg.size()) != JXL_ENC_SUCCESS)
 			{
+				// CMYK, arithmetic-coded, of 12 bits, or damaged: a JPEG libjxl cannot keep.
 				fail("read the JPEG");
-				return result;
+				return {error::unsupported, joined(out.notes)};
 			}
 
 			// Level 5 holds no more than 2^28 pixels; a larger JPEG needs level 10.
@@ -502,22 +495,25 @@ namespace libfiles
 			if (level < 0 || (level == 10 && JxlEncoderSetCodestreamLevel(enc, 10) != JXL_ENC_SUCCESS))
 			{
 				fail("find a codestream level for the JPEG's size");
-				return result;
+				return {error::unsupported, joined(out.notes)};
 			}
 
 			JxlEncoderCloseInput(enc);
 
-			if (!drain(enc, result.data, std::max<std::size_t>(jpeg.size(), 64 * 1024))) fail("repack the JPEG");
+			if (!drain(enc, out.data, std::max<std::size_t>(jpeg.size(), 64 * 1024))) fail("repack the JPEG");
+		}
+		catch (const std::bad_alloc&)
+		{
+			return {error::resource_limit, "not enough memory to repack the JPEG"};
 		}
 		catch (const std::exception& e)
 		{
-			result.data.clear();
-			result.notes.push_back(std::format("the JPEG could not be repacked: {}", e.what()));
+			return {error::codec_failed, std::format("the JPEG could not be repacked: {}", e.what())};
 		}
 
-		return result;
+		if (out.data.empty()) return {error::codec_failed, joined(out.notes)};
+		return out;
 	}
-
 	std::vector<std::uint8_t> reconstruct_jpeg(const std::span<const std::uint8_t> jxl)
 	{
 		try

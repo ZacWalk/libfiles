@@ -47,6 +47,8 @@ namespace libfiles::detail
 	// IPTC-IIM, as Photoshop keeps it in a TIFF's own directory, and the Photoshop resources beside it.
 	constexpr std::uint16_t tag_iptc = 0x83bb;
 	constexpr std::uint16_t tag_photoshop = 0x8649;
+	// The ICC profile the picture's colours are in (InterColorProfile).
+	constexpr std::uint16_t tag_icc_profile = 0x8773;
 	constexpr std::uint16_t tag_exif_ifd = 0x8769;
 	constexpr std::uint16_t tag_gps_ifd = 0x8825;
 	constexpr std::uint16_t tag_iso_speed = 0x8827;

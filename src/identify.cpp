@@ -53,7 +53,7 @@ namespace libfiles
 		constexpr auto c_media = capability::scan_media | capability::read_packet;
 		constexpr auto c_updated = capability::read_packet | capability::update;
 
-		// What the build adds to a still format: its decoders and encoder.
+		// What the build adds to a still format: its decoders.
 		capability built(const image_format image)
 		{
 			auto c = capability::none;
@@ -61,22 +61,6 @@ namespace libfiles
 			if (can_scan(image)) c = c | capability::scan;
 			if (can_decode(image)) c = c | capability::decode;
 			if (can_decode_document(image)) c = c | capability::decode_document;
-#ifdef LIBFILES_JPEG
-			if (image == image_format::jpeg) c = c | capability::encode;
-#endif
-#ifdef LIBFILES_PNG
-			if (image == image_format::png) c = c | capability::encode;
-#endif
-#ifdef LIBFILES_WEBP
-			if (image == image_format::webp) c = c | capability::encode;
-#endif
-			if (image == image_format::bmp) c = c | capability::encode;
-#ifdef LIBFILES_GIF
-			if (image == image_format::gif) c = c | capability::encode;
-#endif
-#ifdef LIBFILES_TIFF
-			if (image == image_format::tiff) c = c | capability::encode;
-#endif
 			return c;
 		}
 
@@ -239,6 +223,63 @@ namespace libfiles
 		return index < rows.size() ? rows[index] : rows.front();
 	}
 
+	capability supports(const file_type type) noexcept
+	{
+		return info(type).capabilities;
+	}
+
+	capability supports(const image_format format) noexcept
+	{
+		if (format == image_format::unknown) return capability::none;
+
+		for (const auto& row : file_types())
+		{
+			if (row.image == format) return row.capabilities;
+		}
+
+		return capability::none;
+	}
+
+	bool supports(const file_type type, const capability what) noexcept
+	{
+		return info(type).can(what);
+	}
+
+	bool supports(const image_format format, const capability what) noexcept
+	{
+		return what != capability::none && (supports(format) & what) == what;
+	}
+
+	bool supports(const encode_format output) noexcept
+	{
+		switch (output)
+		{
+		case encode_format::bmp: return true;
+#ifdef LIBFILES_JPEG
+		case encode_format::jpeg: return true;
+#endif
+#ifdef LIBFILES_PNG
+		case encode_format::png: return true;
+#endif
+#ifdef LIBFILES_WEBP
+		case encode_format::webp: return true;
+#endif
+#ifdef LIBFILES_JXL
+		case encode_format::jxl: return true;
+#endif
+#ifdef LIBFILES_HEIF
+		case encode_format::avif: return true;
+#endif
+#ifdef LIBFILES_GIF
+		case encode_format::gif: return true;
+#endif
+#ifdef LIBFILES_TIFF
+		case encode_format::tiff: return true;
+#endif
+		default: return false;
+		}
+	}
+
 	file_type file_type_from_extension(std::string_view extension) noexcept
 	{
 		if (extension.starts_with('.')) extension.remove_prefix(1);
@@ -296,28 +337,34 @@ namespace libfiles
 		return file_type::unknown;
 	}
 
+	file_type detail::identify_reader(reader& r)
+	{
+		std::array<std::uint8_t, identify_bytes> buffer;
+		const auto head = std::span(buffer).first(static_cast<std::size_t>(std::min<std::uint64_t>(r.size(), buffer.size())));
+		r.read(0, head.data(), head.size());
+		auto type = identify(head);
+
+		// A leading ID3v2 tag says nothing of what follows it: FLAC is sometimes tagged that way too.
+		if (type == file_type::mpeg_audio)
+		{
+			const auto tag = detail::leading_id3_size(head);
+
+			if (tag != 0 && r.contains(tag, 4))
+			{
+				std::uint8_t after[4];
+				r.read(tag, after, sizeof(after));
+				if (detail::starts_with(after, "fLaC")) type = file_type::flac;
+			}
+		}
+
+		return type;
+	}
+
 	file_type identify(reader& r)
 	{
 		try
 		{
-			std::vector<std::uint8_t> head(static_cast<std::size_t>(std::min<std::uint64_t>(r.size(), identify_bytes)));
-			r.read(0, head.data(), head.size());
-			auto type = identify(head);
-
-			// A leading ID3v2 tag says nothing of what follows it: FLAC is sometimes tagged that way too.
-			if (type == file_type::mpeg_audio)
-			{
-				const auto tag = detail::leading_id3_size(head);
-
-				if (tag != 0 && r.contains(tag, 4))
-				{
-					std::uint8_t after[4];
-					r.read(tag, after, sizeof(after));
-					if (detail::starts_with(after, "fLaC")) type = file_type::flac;
-				}
-			}
-
-			return type;
+			return detail::identify_reader(r);
 		}
 		catch (const read_error&)
 		{

@@ -61,15 +61,15 @@ namespace libfiles::xmp
 
 			if (value)
 			{
-				if (n->options & composite_mask) throw error("Composite nodes can't have values");
+				if (n->options & composite_mask) throw fault("Composite nodes can't have values");
 				set_node_value(n, *value);
 			}
 			else
 			{
-				if (!n->value.empty()) throw error("Composite nodes can't have values");
+				if (!n->value.empty()) throw fault("Composite nodes can't have values");
 				if ((n->options & composite_mask) && (options & composite_mask) != (n->options & composite_mask))
 				{
-					throw error("Requested and existing composite form mismatch");
+					throw fault("Requested and existing composite form mismatch");
 				}
 				n->remove_children();
 			}
@@ -90,7 +90,7 @@ namespace libfiles::xmp
 		{
 			if (!(is_alt_text(array->options) || (array->children.empty() && is_alternate(array->options))))
 			{
-				throw error("Localized text array is not alt-text");
+				throw fault("Localized text array is not alt-text");
 			}
 
 			if (array->children.empty())
@@ -101,10 +101,10 @@ namespace libfiles::xmp
 
 			for (const auto& c : array->children)
 			{
-				if (c->options & composite_mask) throw error("Alt-text array item is not simple");
+				if (c->options & composite_mask) throw fault("Alt-text array item is not simple");
 				if (c->qualifiers.empty() || c->qualifiers[0]->name != "xml:lang")
 				{
-					throw error("Alt-text array item has no language qualifier");
+					throw fault("Alt-text array item has no language qualifier");
 				}
 			}
 
@@ -185,7 +185,7 @@ namespace libfiles::xmp
 		// The toolkit's integer conversion: decimal, or hexadecimal after "0x", with nothing after.
 		bool convert_to_int(const std::string_view text, std::int32_t& value)
 		{
-			if (text.empty()) throw error("Empty convert-from string");
+			if (text.empty()) throw fault("Empty convert-from string");
 
 			const std::string s(text);
 			const char* p = s.c_str();
@@ -202,7 +202,7 @@ namespace libfiles::xmp
 			char* end = nullptr;
 			errno = 0;
 			const auto parsed = std::strtol(p, &end, base);
-			if (end == p || *end != 0) throw error("Invalid integer string");
+			if (end == p || *end != 0) throw fault("Invalid integer string");
 
 			value = static_cast<std::int32_t>(parsed);
 			return true;
@@ -249,19 +249,24 @@ namespace libfiles::xmp
 
 	meta::~meta() = default;
 
-	meta::meta(const meta& other) : _tree(other._tree->clone(nullptr))
+	meta::meta(const meta& other) : _tree(other._tree->clone(nullptr)), _status(other._status)
 	{
 	}
 
 	meta& meta::operator=(const meta& other)
 	{
-		if (this != &other) _tree = other._tree->clone(nullptr);
+		if (this != &other)
+		{
+			_tree = other._tree->clone(nullptr);
+			_status = other._status;
+		}
 		return *this;
 	}
 
-	meta::meta(meta&& other) noexcept : _tree(std::move(other._tree))
+	meta::meta(meta&& other) noexcept : _tree(std::move(other._tree)), _status(std::move(other._status))
 	{
 		other._tree = std::make_unique<node>(nullptr, std::string(), std::string(), 0);
+		other._status = {};
 	}
 
 	meta& meta::operator=(meta&& other) noexcept
@@ -269,27 +274,27 @@ namespace libfiles::xmp
 		if (this != &other)
 		{
 			_tree = std::move(other._tree);
+			_status = std::move(other._status);
 			other._tree = std::make_unique<node>(nullptr, std::string(), std::string(), 0);
+			other._status = {};
 		}
 		return *this;
 	}
 
-	void meta::parse(const std::string_view text)
+	bool meta::parse(const std::string_view text)
 	{
-		clear();
-		if (text.empty()) return;
-
 		try
 		{
-			xml_document doc;
-			parse_xml(text, doc);
-
-			const auto* root = doc.last_rdf;
-			if (doc.rdf_count > 1) root = pick_best_root(doc.root);
-			if (!root) return;
-
-			process_rdf(*_tree, *root);
-			normalize_parsed(*this);
+			toolkit::parse(*this, text);
+			// The touch-ups the toolkit makes as it parses skip what they cannot make: no edit of the caller's.
+			_status = {};
+			return true;
+		}
+		catch (const fault& f)
+		{
+			clear();
+			_status = {f.kind(), f.what()};
+			return false;
 		}
 		catch (...)
 		{
@@ -306,6 +311,12 @@ namespace libfiles::xmp
 	void meta::clear()
 	{
 		_tree = std::make_unique<node>(nullptr, std::string(), std::string(), 0);
+		_status = {};
+	}
+
+	result<void> meta::status() const
+	{
+		return _status;
 	}
 
 	const std::string& meta::about() const
@@ -313,28 +324,217 @@ namespace libfiles::xmp
 		return _tree->name;
 	}
 
+	// The queries and the edits answer false where the toolkit throws, and keep why in the status.
+
 	bool meta::get_property(const std::string_view schema, const std::string_view path, std::string* value,
 	                        option_bits* options) const
+	try
 	{
-		const auto* const n = find_const_node(_tree.get(), expand_path(schema, path));
+		return toolkit::get_property(*this, schema, path, value, options);
+	}
+	catch (const fault& f)
+	{
+		return failed(f.kind(), f.what());
+	}
+
+	bool meta::exists(const std::string_view schema, const std::string_view path) const
+	try
+	{
+		return toolkit::exists(*this, schema, path);
+	}
+	catch (const fault& f)
+	{
+		return failed(f.kind(), f.what());
+	}
+
+	bool meta::get_property_int(const std::string_view schema, const std::string_view path, std::int32_t* value,
+	                            option_bits* options) const
+	try
+	{
+		return toolkit::get_property_int(*this, schema, path, value, options);
+	}
+	catch (const fault& f)
+	{
+		return failed(f.kind(), f.what());
+	}
+
+	int meta::count_array_items(const std::string_view schema, const std::string_view array) const
+	try
+	{
+		return toolkit::count_array_items(*this, schema, array);
+	}
+	catch (const fault& f)
+	{
+		failed(f.kind(), f.what());
+		return 0;
+	}
+
+	bool meta::get_array_item(const std::string_view schema, const std::string_view array, const int index,
+	                          std::string* value, option_bits* options) const
+	try
+	{
+		return toolkit::get_array_item(*this, schema, array, index, value, options);
+	}
+	catch (const fault& f)
+	{
+		return failed(f.kind(), f.what());
+	}
+
+	bool meta::get_localized_text(const std::string_view schema, const std::string_view array,
+	                              const std::string_view generic_lang, const std::string_view specific_lang,
+	                              std::string* actual_lang, std::string* value, option_bits* options) const
+	try
+	{
+		return toolkit::get_localized_text(*this, schema, array, generic_lang, specific_lang, actual_lang, value,
+		                                   options);
+	}
+	catch (const fault& f)
+	{
+		return failed(f.kind(), f.what());
+	}
+
+	bool meta::failed(const libfiles::error kind, const char* what) const
+	{
+		if (_status) _status = {kind, what};
+		return false;
+	}
+
+	bool meta::set_property(const std::string_view schema, const std::string_view path, const std::string_view value,
+	                        const option_bits options)
+	{
+		try
+		{
+			toolkit::set_property(*this, schema, path, value, options);
+			return true;
+		}
+		catch (const fault& f)
+		{
+			return failed(f.kind(), f.what());
+		}
+	}
+
+	bool meta::set_composite(const std::string_view schema, const std::string_view path, const option_bits options)
+	{
+		try
+		{
+			toolkit::set_composite(*this, schema, path, options);
+			return true;
+		}
+		catch (const fault& f)
+		{
+			return failed(f.kind(), f.what());
+		}
+	}
+
+	bool meta::set_property_int(const std::string_view schema, const std::string_view path, const std::int32_t value,
+	                            const option_bits options)
+	{
+		return set_property(schema, path, std::to_string(value), options);
+	}
+
+	bool meta::set_localized_text(const std::string_view schema, const std::string_view array,
+	                              const std::string_view generic_lang, const std::string_view specific_lang,
+	                              const std::string_view value)
+	{
+		try
+		{
+			toolkit::set_localized_text(*this, schema, array, generic_lang, specific_lang, value);
+			return true;
+		}
+		catch (const fault& f)
+		{
+			return failed(f.kind(), f.what());
+		}
+	}
+
+	bool meta::append_array_item(const std::string_view schema, const std::string_view array,
+	                             const option_bits array_options, const std::string_view value,
+	                             const option_bits item_options)
+	{
+		try
+		{
+			toolkit::append_array_item(*this, schema, array, array_options, value, item_options);
+			return true;
+		}
+		catch (const fault& f)
+		{
+			return failed(f.kind(), f.what());
+		}
+	}
+
+	bool meta::delete_property(const std::string_view schema, const std::string_view path)
+	{
+		try
+		{
+			toolkit::delete_property(*this, schema, path);
+			return true;
+		}
+		catch (const fault& f)
+		{
+			return failed(f.kind(), f.what());
+		}
+	}
+
+	std::vector<property_info> meta::properties() const
+	{
+		std::vector<property_info> result;
+
+		for (const auto& schema : _tree->children)
+		{
+			result.push_back({schema->name, std::string(), std::string(), schema->options});
+
+			for (const auto& prop : schema->children)
+			{
+				result.push_back(
+					{schema->name, prop->name, is_simple(prop->options) ? prop->value : std::string(), prop->options});
+				add_offspring(result, schema->name, prop.get(), prop->name);
+			}
+		}
+
+		return result;
+	}
+}
+
+namespace libfiles::xmp::detail::toolkit
+{
+	void parse(meta& m, const std::string_view text)
+	{
+		m.clear();
+		if (text.empty()) return;
+
+		xml_document doc;
+		parse_xml(text, doc);
+
+		const auto* root = doc.last_rdf;
+		if (doc.rdf_count > 1) root = pick_best_root(doc.root);
+		if (!root) return;
+
+		process_rdf(m.tree(), *root);
+		normalize_parsed(m);
+	}
+
+	bool get_property(const meta& m, const std::string_view schema, const std::string_view path, std::string* value,
+	                  option_bits* options)
+	{
+		const auto* const n = find_const_node(&m.tree(), expand_path(schema, path));
 		if (!n) return false;
 		if (value) *value = n->value;
 		if (options) *options = n->options;
 		return true;
 	}
 
-	bool meta::exists(const std::string_view schema, const std::string_view path) const
+	bool exists(const meta& m, const std::string_view schema, const std::string_view path)
 	{
-		return find_const_node(_tree.get(), expand_path(schema, path)) != nullptr;
+		return find_const_node(&m.tree(), expand_path(schema, path)) != nullptr;
 	}
 
-	bool meta::get_property_int(const std::string_view schema, const std::string_view path, std::int32_t* value,
-	                            option_bits* options) const
+	bool get_property_int(const meta& m, const std::string_view schema, const std::string_view path,
+	                      std::int32_t* value, option_bits* options)
 	{
 		std::string text;
 		option_bits found_options = 0;
-		if (!get_property(schema, path, &text, &found_options)) return false;
-		if (found_options & composite_mask) throw error("Property must be simple");
+		if (!get_property(m, schema, path, &text, &found_options)) return false;
+		if (found_options & composite_mask) throw fault("Property must be simple");
 
 		std::int32_t parsed = 0;
 		convert_to_int(text, parsed);
@@ -343,30 +543,30 @@ namespace libfiles::xmp
 		return true;
 	}
 
-	int meta::count_array_items(const std::string_view schema, const std::string_view array) const
+	int count_array_items(const meta& m, const std::string_view schema, const std::string_view array)
 	{
-		const auto* const n = find_const_node(_tree.get(), expand_path(schema, array));
+		const auto* const n = find_const_node(&m.tree(), expand_path(schema, array));
 		if (!n) return 0;
-		if (!is_array(n->options)) throw error("The named property is not an array");
+		if (!is_array(n->options)) throw fault("The named property is not an array");
 		return static_cast<int>(n->children.size());
 	}
 
-	bool meta::get_array_item(const std::string_view schema, const std::string_view array, const int index,
-	                          std::string* value, option_bits* options) const
+	bool get_array_item(const meta& m, const std::string_view schema, const std::string_view array, const int index,
+	                    std::string* value, option_bits* options)
 	{
-		if (index <= 0) throw error("Array index must be larger than zero");
-		return get_property(schema, compose_array_item_path(schema, array, index), value, options);
+		if (index <= 0) throw fault("Array index must be larger than zero");
+		return get_property(m, schema, compose_array_item_path(schema, array, index), value, options);
 	}
 
-	bool meta::get_localized_text(const std::string_view schema, const std::string_view array,
-	                              const std::string_view generic_lang, const std::string_view specific_lang,
-	                              std::string* actual_lang, std::string* value, option_bits* options) const
+	bool get_localized_text(const meta& m, const std::string_view schema, const std::string_view array,
+	                        const std::string_view generic_lang, const std::string_view specific_lang,
+	                        std::string* actual_lang, std::string* value, option_bits* options)
 	{
 		std::string generic(generic_lang), specific(specific_lang);
 		normalize_lang_value(generic);
 		normalize_lang_value(specific);
 
-		const auto* const n = find_const_node(_tree.get(), expand_path(schema, array));
+		const auto* const n = find_const_node(&m.tree(), expand_path(schema, array));
 		if (!n) return false;
 
 		const node* item = nullptr;
@@ -378,40 +578,35 @@ namespace libfiles::xmp
 		return true;
 	}
 
-	void meta::set_property(const std::string_view schema, const std::string_view path, const std::string_view value,
-	                        option_bits options)
+	void set_property(meta& m, const std::string_view schema, const std::string_view path, const std::string_view value,
+	                  option_bits options)
 	{
 		options = verify_set_options(options, true);
-		auto* const n = find_node(_tree.get(), expand_path(schema, path), true, options);
-		if (!n) throw error("Specified property does not exist");
+		auto* const n = find_node(&m.tree(), expand_path(schema, path), true, options);
+		if (!n) throw fault("Specified property does not exist");
 		set_node(n, &value, options);
 	}
 
-	void meta::set_composite(const std::string_view schema, const std::string_view path, option_bits options)
+	void set_composite(meta& m, const std::string_view schema, const std::string_view path, option_bits options)
 	{
 		options = verify_set_options(options, false);
-		auto* const n = find_node(_tree.get(), expand_path(schema, path), true, options);
-		if (!n) throw error("Specified property does not exist");
+		auto* const n = find_node(&m.tree(), expand_path(schema, path), true, options);
+		if (!n) throw fault("Specified property does not exist");
 		set_node(n, nullptr, options);
 	}
 
-	void meta::set_property_int(const std::string_view schema, const std::string_view path, const std::int32_t value,
-	                            const option_bits options)
+	void set_localized_text(meta& m, const std::string_view schema, const std::string_view array,
+	                        const std::string_view generic_lang, const std::string_view specific_lang,
+	                        const std::string_view value)
 	{
-		set_property(schema, path, std::to_string(value), options);
-	}
-
-	void meta::set_localized_text(const std::string_view schema, const std::string_view array,
-	                              const std::string_view generic_lang, const std::string_view specific_lang,
-	                              const std::string_view value)
-	{
+		auto* const tree = &m.tree();
 		std::string generic(generic_lang), specific(specific_lang);
 		normalize_lang_value(generic);
 		normalize_lang_value(specific);
 
-		auto* const n = find_node(_tree.get(), expand_path(schema, array), true,
+		auto* const n = find_node(tree, expand_path(schema, array), true,
 		                          value_is_array | array_is_ordered | array_is_alternate);
-		if (!n) throw error("Failed to find or create array node");
+		if (!n) throw fault("Failed to find or create array node");
 
 		if (!is_alt_text(n->options))
 		{
@@ -421,7 +616,7 @@ namespace libfiles::xmp
 			}
 			else
 			{
-				throw error("Localized text array is not alt-text");
+				throw fault("Localized text array is not alt-text");
 			}
 		}
 
@@ -433,7 +628,7 @@ namespace libfiles::xmp
 		{
 			const auto& c = n->children[i];
 			if (c->qualifiers.empty() || c->qualifiers[0]->name != "xml:lang")
-				throw error("Language qualifier must be first");
+				throw fault("Language qualifier must be first");
 
 			if (c->qualifiers[0]->value == "x-default")
 			{
@@ -468,6 +663,7 @@ namespace libfiles::xmp
 			}
 			else
 			{
+				// NOLINTNEXTLINE(clang-analyzer-core.NonNullParamChecker): x-default matched, so xd_item was found
 				const auto old_default = xd_item->value;
 
 				for (const auto& c : n->children)
@@ -481,6 +677,7 @@ namespace libfiles::xmp
 			break;
 
 		case lang_match::single_generic:
+			// NOLINTNEXTLINE(clang-analyzer-core.NonNullParamChecker): a generic match is one of the array's items
 			if (xd_item && have_x_default && xd_item != item && xd_item->value == item->value)
 			{
 				set_node_value(xd_item, value);
@@ -510,24 +707,24 @@ namespace libfiles::xmp
 		}
 	}
 
-	void meta::append_array_item(const std::string_view schema, const std::string_view array, option_bits array_options,
-	                             const std::string_view value, const option_bits item_options)
+	void append_array_item(meta& m, const std::string_view schema, const std::string_view array,
+	                       option_bits array_options, const std::string_view value, const option_bits item_options)
 	{
 		array_options = verify_set_options(array_options, false);
-		if (array_options & ~array_form_mask) throw error("Only array form flags allowed for arrayOptions");
+		if (array_options & ~array_form_mask) throw fault("Only array form flags allowed for arrayOptions");
 
 		const auto path = expand_path(schema, array);
-		auto* n = find_node(_tree.get(), path, false);
+		auto* n = find_node(&m.tree(), path, false);
 
 		if (n)
 		{
-			if (!is_array(n->options)) throw error("The named property is not an array");
+			if (!is_array(n->options)) throw fault("The named property is not an array");
 		}
 		else
 		{
-			if (array_options == 0) throw error("Explicit arrayOptions required to create new array");
-			n = find_node(_tree.get(), path, true, array_options);
-			if (!n) throw error("Failure creating array node");
+			if (array_options == 0) throw fault("Explicit arrayOptions required to create new array");
+			n = find_node(&m.tree(), path, true, array_options);
+			if (!n) throw fault("Failure creating array node");
 		}
 
 		const auto options = verify_set_options(item_options, true);
@@ -535,33 +732,14 @@ namespace libfiles::xmp
 		set_node(n->children.back().get(), &value, options);
 	}
 
-	void meta::delete_property(const std::string_view schema, const std::string_view path)
+	void delete_property(meta& m, const std::string_view schema, const std::string_view path)
 	{
-		auto* const n = find_node(_tree.get(), expand_path(schema, path), false);
+		auto* const n = find_node(&m.tree(), expand_path(schema, path), false);
 		if (!n) return;
 
 		auto* const parent = n->parent;
 		const auto qualifier = (n->options & is_qualifier) != 0;
 		delete_node(n);
 		if (!qualifier) delete_empty_schema(parent);
-	}
-
-	std::vector<property_info> meta::properties() const
-	{
-		std::vector<property_info> result;
-
-		for (const auto& schema : _tree->children)
-		{
-			result.push_back({schema->name, std::string(), std::string(), schema->options});
-
-			for (const auto& prop : schema->children)
-			{
-				result.push_back(
-					{schema->name, prop->name, is_simple(prop->options) ? prop->value : std::string(), prop->options});
-				add_offspring(result, schema->name, prop.get(), prop->name);
-			}
-		}
-
-		return result;
 	}
 }

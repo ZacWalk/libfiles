@@ -10,6 +10,7 @@
 #pragma once
 
 #include "libfiles/stream.h"
+#include "libfiles/result.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -19,13 +20,24 @@
 
 namespace libfiles
 {
-	// Thrown when a parser asks for bytes the file does not have, or the stream fails to supply them.
+	// Thrown by the byte accessors below - view, read, u8 and the rest - when a parser asks for bytes the file
+	// does not have, or the stream fails to supply them: the tools libfiles' parsers are written with, which
+	// stop a parse at its first missing byte. Every libfiles call that takes a reader catches it and answers
+	// as result.h says; a caller that reads a reader's bytes itself catches it too. Nothing else in libfiles
+	// throws, but for allocation failure.
 	class read_error : public std::runtime_error
 	{
 	public:
-		using std::runtime_error::runtime_error;
+		explicit read_error(const char* message, const error code = error::truncated) :
+			std::runtime_error(message), code(code)
+		{
+		}
+
+		const error code;
 	};
 
+	// A file as libfiles' calls read it. It borrows the memory or the stream it is made over, which must outlive it,
+	// and keeps a window of the stream's bytes, so it serves one thread at a time.
 	class reader
 	{
 	public:

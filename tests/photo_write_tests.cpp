@@ -145,7 +145,7 @@ namespace
 		libfiles::reader r(file);
 		auto plan = libfiles::plan_update(r, u);
 		libfiles::memory_stream out;
-		if (plan.ok()) libfiles::write_updated(r, plan, out);
+		if (plan.ok()) CHECK(libfiles::write_updated(r, plan, out));
 		if (plan_out) *plan_out = std::move(plan);
 		return out.bytes();
 	}
@@ -401,6 +401,30 @@ TEST("a jpeg update reconciles EXIF and IPTC and adds what it lacks")
 		CHECK(scanned.orientation == (with_exif ? 6 : 1));
 		CHECK(std::memcmp(result.data() + result.size() - 18, original.data() + original.size() - 18, 18) == 0);
 	}
+}
+
+TEST("an empty GPS text takes the coordinate out of EXIF")
+{
+	libfiles::xmp::meta meta;
+	libfiles::metadata_update placed{&meta};
+	placed.legacy.gps_latitude = "40,42,51N";
+	placed.legacy.gps_longitude = "74,0,22W";
+	const auto located = update(make_jpeg(true), placed);
+	CHECK(tiff_value(scan_bytes(located).metadata.exif, 0x0002, 0x8825).has_value());
+
+	libfiles::metadata_update taken_out{&meta};
+	taken_out.legacy.gps_latitude = std::string();
+	taken_out.legacy.gps_longitude = std::string();
+	const auto scanned = scan_bytes(update(located, taken_out));
+
+	CHECK(scanned.success);
+	const auto& exif = scanned.metadata.exif;
+	for (const auto tag : std::initializer_list<std::uint16_t>{0x0001, 0x0002, 0x0003, 0x0004})
+		CHECK(!tiff_value(exif, tag, 0x8825).has_value());
+
+	// Nothing else in the block changes.
+	CHECK_STR(c_string(tiff_value(exif, 0x010E)), "a description of 23 ch");
+	CHECK_STR(c_string(tiff_value(exif, 0x9003, 0x8769)), "2001:02:03 04:05:06");
 }
 
 TEST("a jpeg packet that fits is a patch")

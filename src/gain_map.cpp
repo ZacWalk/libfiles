@@ -9,6 +9,7 @@
 
 #include "gain_map_internal.h"
 #include "hdr_internal.h"
+#include "pixels_internal.h"
 #include "tiff_internal.h"
 
 #include "libfiles/hdr.h"
@@ -302,10 +303,8 @@ namespace libfiles
 			return f == pixel_format::bgrx8 || f == pixel_format::bgra8;
 		};
 
-		if (scale == 0 || !wide(signal.format) || !signal.pixels || signal.width == 0 || signal.height == 0 ||
-		    signal.stride < std::size_t{8} * signal.width || !base.pixels || base.width != signal.width ||
-		    base.height != signal.height || (!wide(base.format) && !packed(base.format)) ||
-		    base.stride < (wide(base.format) ? std::size_t{8} : std::size_t{4}) * base.width)
+		if (scale == 0 || !wide(signal.format) || !signal.valid() || !base.valid() || base.width != signal.width ||
+		    base.height != signal.height || (!wide(base.format) && !packed(base.format)))
 		{
 			return made;
 		}
@@ -317,18 +316,20 @@ namespace libfiles
 		std::vector<double> decode_8(256);
 		for (auto i = 0; i < 256; ++i) decode_8[i] = detail::srgb_decode(i / 255.0);
 
-		made.width = (signal.width + scale - 1) / scale;
-		made.height = (signal.height + scale - 1) / scale;
+		const auto width = static_cast<std::uint32_t>(signal.width);
+		const auto height = static_cast<std::uint32_t>(signal.height);
+		made.width = (width + scale - 1) / scale;
+		made.height = (height + scale - 1) / scale;
 		std::vector<double> sums(std::size_t{made.width} * made.height);
 		std::vector<std::uint32_t> counts(sums.size());
 		auto brightest = 1.0;
 
-		for (std::uint32_t y = 0; y < signal.height; ++y)
+		for (std::uint32_t y = 0; y < height; ++y)
 		{
-			const auto* const s = reinterpret_cast<const std::uint16_t*>(signal.pixels + signal.stride * y);
-			const auto* const b = base.pixels + base.stride * y;
+			const auto* const s = reinterpret_cast<const std::uint16_t*>(detail::row_of(signal, static_cast<int>(y)));
+			const auto* const b = detail::row_of(base, static_cast<int>(y));
 
-			for (std::uint32_t x = 0; x < signal.width; ++x)
+			for (std::uint32_t x = 0; x < width; ++x)
 			{
 				const auto* const p = s + std::size_t{x} * 4;
 				const std::array<double, 3> l{light.light(p[0]), light.light(p[1]), light.light(p[2])};

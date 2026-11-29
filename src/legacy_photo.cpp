@@ -324,6 +324,15 @@ namespace libfiles::detail
 			      std::tuple{&e.gps_longitude, tag_gps_longitude_ref, tag_gps_longitude}})
 			{
 				if (!*value) continue;
+
+				// An empty text takes the coordinate out, as it takes out any other field.
+				if ((*value)->empty())
+				{
+					x->remove(directory::gps, ref_tag);
+					x->remove(directory::gps, tag);
+					continue;
+				}
+
 				const auto g = parse_xmp_gps(**value);
 				if (!g) continue;
 

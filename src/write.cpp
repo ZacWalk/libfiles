@@ -6,6 +6,7 @@
 // returns, patching a file in place, and the one-pass rewrite.
 
 #include "write_internal.h"
+#include "xmp_internal.h"
 
 #include <algorithm>
 #include <exception>
@@ -130,6 +131,17 @@ namespace libfiles
 			return plan;
 		}
 
+		// A packet that lost its content - rejected whole as it was parsed - or an edit, is never written over
+		// the file's.
+		if (update.xmp)
+		{
+			if (const auto status = update.xmp->status(); !status)
+			{
+				plan.error = "the XMP packet cannot be written: " + std::string(status.message());
+				return plan;
+			}
+		}
+
 		try
 		{
 			switch (info(identify(source)).update_format)
@@ -176,10 +188,11 @@ namespace libfiles
 		return plan;
 	}
 
-	void write_in_place(writable_stream& file, const write_plan& plan)
+	result<void> write_in_place(writable_stream& file, const write_plan& plan)
 	{
-		if (!plan.patchable()) throw write_error("the plan moves what the file holds");
-		if (file.size() != plan.source_size) throw write_error("the file changed after the update was planned");
+		if (!plan.ok()) return {error::invalid_argument, plan.error};
+		if (!plan.patchable()) return {error::invalid_argument, "the plan moves what the file holds"};
+		if (file.size() != plan.source_size) return {error::changed, "the file changed after the update was planned"};
 
 		const auto appended = [&plan](const replacement& r)
 		{
@@ -193,11 +206,12 @@ namespace libfiles
 		for (const auto& r : plan.replacements)
 		{
 			if (!appended(r) || r.data.empty()) continue;
-			if (!file.write(end, r.data.data(), r.data.size())) throw write_error("the file could not be written");
+			if (!file.write(end, r.data.data(), r.data.size()))
+				return {error::write_failed, "the file could not be written"};
 			end += r.data.size();
 		}
 
-		if (end != plan.source_size && !file.flush()) throw write_error("the file could not be flushed");
+		if (end != plan.source_size && !file.flush()) return {error::write_failed, "the file could not be flushed"};
 
 		std::vector<std::uint8_t> steps;
 		for (const auto& r : plan.replacements)
@@ -211,30 +225,34 @@ namespace libfiles
 			{
 				if (appended(r) || r.step != step || r.data.empty()) continue;
 				if (!file.write(r.offset, r.data.data(), r.data.size()))
-					throw write_error("the file could not be written");
+					return {error::write_failed, "the file could not be written"};
 			}
 
-			if (!file.flush()) throw write_error("the file could not be flushed");
+			if (!file.flush()) return {error::write_failed, "the file could not be flushed"};
 		}
 
 		if (steps.empty() && end == plan.source_size && !file.flush())
-			throw write_error("the file could not be flushed");
+			return {error::write_failed, "the file could not be flushed"};
+
+		return {};
 	}
 
-	void write_updated(reader& source, const write_plan& plan, writable_stream& destination)
+	result<void> write_updated(reader& source, const write_plan& plan, writable_stream& destination)
 	{
-		if (!plan.ok()) throw write_error(plan.error);
-		if (source.size() != plan.source_size) throw write_error("the file changed after the update was planned");
+		if (!plan.ok()) return {error::invalid_argument, plan.error};
+		if (source.size() != plan.source_size) return {error::changed, "the file changed after the update was planned"};
 
 		// Larger than the reader's window, so the copies bypass it rather than going through it.
 		std::vector<std::uint8_t> buffer(1024 * 1024);
 		std::uint64_t in = 0;
 		std::uint64_t out = 0;
+		auto written = true;
 
-		const auto put = [&destination, &out](const std::uint8_t* data, const std::size_t size)
+		const auto put = [&destination, &out, &written](const std::uint8_t* data, const std::size_t size)
 		{
-			if (size != 0 && !destination.write(out, data, size)) throw write_error("the file could not be written");
+			if (size != 0 && !destination.write(out, data, size)) written = false;
 			out += size;
+			return written;
 		};
 
 		const auto copy_to = [&](const std::uint64_t end)
@@ -243,22 +261,31 @@ namespace libfiles
 			{
 				const auto n = static_cast<std::size_t>(std::min<std::uint64_t>(buffer.size(), end - in));
 				source.read(in, buffer.data(), n);
-				put(buffer.data(), n);
+				if (!put(buffer.data(), n)) return false;
 				in += n;
 			}
+			return true;
 		};
 
-		for (const auto& r : plan.replacements)
+		try
 		{
-			copy_to(r.offset);
-			put(r.data.data(), r.data.size());
-			in = r.offset + r.length;
+			for (const auto& r : plan.replacements)
+			{
+				if (!copy_to(r.offset) || !put(r.data.data(), r.data.size()))
+					return {error::write_failed, "the file could not be written"};
+				in = r.offset + r.length;
+			}
+
+			if (!copy_to(plan.source_size)) return {error::write_failed, "the file could not be written"};
+		}
+		catch (const read_error& e)
+		{
+			return {error::read_failed, e.what()};
 		}
 
-		copy_to(plan.source_size);
-
-		if (!destination.resize(out)) throw write_error("the file could not be cut to size");
-		if (!destination.flush()) throw write_error("the file could not be flushed");
+		if (!destination.resize(out)) return {error::write_failed, "the file could not be cut to size"};
+		if (!destination.flush()) return {error::write_failed, "the file could not be flushed"};
+		return {};
 	}
 }
 
@@ -325,23 +352,17 @@ namespace libfiles::detail
 	{
 		if (old_length > 0 && old_length <= std::numeric_limits<std::uint32_t>::max())
 		{
-			try
-			{
-				xmp::serialize_options exact;
-				exact.use_compact_format = true;
-				exact.exact_packet_length = true;
-				exact.padding = static_cast<std::uint32_t>(old_length);
-				auto packet = meta.serialize(exact);
-				if (packet.size() == old_length) return packet;
-			}
-			catch (const xmp::error&)
-			{
-				// It does not fit where the old packet was; it is written out of place.
-			}
+			xmp::serialize_options exact;
+			exact.use_compact_format = true;
+			exact.exact_packet_length = true;
+			exact.padding = static_cast<std::uint32_t>(old_length);
+			// Where it does not fit where the old packet was, it is written out of place.
+			if (auto packet = meta.serialize(exact); packet && packet->size() == old_length) return std::move(*packet);
 		}
 
+		// What RDF cannot say stops the plan, as plan_update reports what its planners throw.
 		xmp::serialize_options options;
 		options.use_compact_format = true;
-		return meta.serialize(options);
+		return xmp::detail::toolkit::serialize(meta, options);
 	}
 }

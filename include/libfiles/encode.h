@@ -8,12 +8,19 @@
 // back, finding, describing and attaching a JPEG's gain map, and reading how a WebP or a JPEG XL was compressed.
 // The JPEG encoder and the lossless turn need libfiles built with libjpeg-turbo, the PNG encoder with libpng, the
 // WebP encoder with libwebp, the JPEG XL encoder and the repacking with libjxl, and the AVIF encoder with libheif
-// and libaom.
+// and libaom: supports() and version.h say which this build has.
+//
+// Every encoder reads an image_view: its pixels as stored, and its orientation, which the encoder writes as the file
+// keeps one. None throws: each says why it did not encode in what it answers (result.h).
+//
+// Threads: jpeg_encoder and jpeg_transformer hold a codec's state between images, so each serves one thread at a
+// time; give each thread its own. The other encoders keep nothing between calls, and run on any thread at once.
 
 #pragma once
 
 #include "libfiles/decode.h"
 #include "libfiles/document.h"
+#include "libfiles/result.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -21,20 +28,12 @@
 #include <memory>
 #include <optional>
 #include <span>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace libfiles
 {
-	// Why an image was not encoded: the codec failed, or a metadata block will not fit the format.
-	class encode_error : public std::runtime_error
-	{
-	public:
-		using std::runtime_error::runtime_error;
-	};
-
 	// What an encoder embeds beside the pixels: views of the blocks, which must outlive the encode. Any can
 	// be empty.
 	struct embedded_metadata
@@ -110,7 +109,9 @@ namespace libfiles
 	                                       const document_encode_options& options = {});
 
 	// Row-oriented convenience form for one image_view. It is intentionally separate from the document
-	// form so callers cannot accidentally flatten a multi-page or indexed document into BGRA pixels.
+	// form so callers cannot accidentally flatten a multi-page or indexed document into BGRA pixels. The
+	// metadata is written as it is given, so the view's orientation is not: a native document says its
+	// orientation in its EXIF.
 	document_encode_result encode_document(const image_view& image, image_format format, const document_info& info = {},
 	                                       const embedded_metadata& metadata = {},
 	                                       const document_encode_options& options = {});
@@ -124,9 +125,10 @@ namespace libfiles
 	// An image encoded, with what the encoder noted on the way.
 	struct encoded
 	{
-		// Empty when the image could not be encoded.
 		std::vector<std::uint8_t> data;
-		// For a log, in order: libpng's warnings, why libwebp refused, a chunk that would not go in.
+		// What the encoder noted on the way, for a log, in order: libpng's warnings, a block or a gain map the codec
+		// refused and left out, a JPEG source whose tables could not be adopted, a Photoshop resource too large for
+		// any JPEG marker.
 		std::vector<std::string> notes;
 	};
 
@@ -134,6 +136,7 @@ namespace libfiles
 	{
 		int quality = 85;
 		// A grayscale row passed to jpeg_encoder::write_rows has one byte per pixel when this is true.
+		// jpeg_encoder::encode takes it from the view's format instead: gray8.
 		bool grayscale = false;
 		// A BGR24 row passed to write_rows has three bytes per pixel. This keeps the native JPEG
 		// path's source colour conversion distinct from the four-byte display-row encoder.
@@ -155,7 +158,7 @@ namespace libfiles
 	// Encodes rows of four-byte pixels - blue, green, red and a fourth byte it ignores - as a JPEG,
 	// or rows of three-byte BGR/one-byte grayscale when the corresponding option is set. Long lived
 	// and reused for every image, because creating libjpeg's compressor is not free; each use resets
-	// it first, so one that a throw abandoned does not fail the next.
+	// it first, so one that failed or was abandoned does not fail the next.
 	class jpeg_encoder
 	{
 	public:
@@ -165,21 +168,22 @@ namespace libfiles
 		jpeg_encoder& operator=(const jpeg_encoder&) = delete;
 
 		// Begins an image and writes its markers: the EXIF - or, when there is none, an EXIF holding
-		// only the orientation, unless that is 0 or 1 - the IPTC and Photoshop resources, the XMP and
-		// the ICC profile. Every block is checked against the JPEG's limits first, so a refused image
-		// leaves the encoder ready for the next. Throws encode_error.
-		void start(std::uint32_t width, std::uint32_t height, std::uint16_t orientation,
-		           const embedded_metadata& metadata, const jpeg_options& options);
-		// Takes up to count rows; libjpeg may take fewer, and next_row says where to resume.
-		void write_rows(std::uint8_t** rows, std::uint32_t count) const;
+		// only the orientation, unless that is 0 or 1 - the IPTC and Photoshop resources, the XMP
+		// and the ICC profile. Every block is checked against the JPEG's limits first, so a refused image
+		// leaves the encoder ready for the next: too_large for a block past them, unsupported for an HDR
+		// signal, which a JPEG cannot say, codec_failed where libjpeg fails.
+		result<void> start(std::uint32_t width, std::uint32_t height, std::uint16_t orientation,
+		                   const embedded_metadata& metadata, const jpeg_options& options);
+		// Takes up to count rows; libjpeg may take fewer, and next_row says where to resume. Fails with
+		// codec_failed where libjpeg does, which abandons the image.
+		result<void> write_rows(std::uint8_t** rows, std::uint32_t count);
 		std::uint32_t next_row() const noexcept;
 		// Ends the image and hands back its bytes. With can_abort, an image not every row of which was
-		// written is abandoned rather than finished.
-		std::vector<std::uint8_t> complete(bool can_abort = true);
-		// start, every row, complete. The orientation is the EXIF value, 1 to 8.
-		std::vector<std::uint8_t> encode(std::uint32_t width, std::uint32_t height, const std::uint8_t* pixels,
-		                                 std::size_t stride, std::uint16_t orientation,
-		                                 const embedded_metadata& metadata, const jpeg_options& options);
+		// written is abandoned rather than finished, and fails with cancelled.
+		result<std::vector<std::uint8_t>> complete(bool can_abort = true);
+		// start, every row, complete: a view of bgrx8 or bgra8 pixels - the alpha not written - as colour, or
+		// gray8 as a grayscale JPEG, with the view's orientation. unsupported for another format.
+		result<encoded> encode(const image_view& image, const embedded_metadata& metadata, const jpeg_options& options);
 
 		// The size the image started last is written at.
 		std::uint32_t width() const noexcept;
@@ -217,6 +221,9 @@ namespace libfiles
 		bool cancelled = false;
 		bool resource_limit = false;
 		bool invalid = false;
+		// With invalid: the stream ends before its coefficients do - a file cut short - rather than holding what
+		// libjpeg cannot read.
+		bool truncated = false;
 		std::string error;
 	};
 
@@ -282,7 +289,9 @@ namespace libfiles
 		jpeg_transformer(const jpeg_transformer&) = delete;
 		jpeg_transformer& operator=(const jpeg_transformer&) = delete;
 
-		bool read_header(std::span<const std::uint8_t> jpeg);
+		// Reads the stream's header, for width, height and coefficient_bytes. Fails with truncated for a stream
+		// that ends before its header does, and codec_failed, in libjpeg's words, for one libjpeg cannot read.
+		result<void> read_header(std::span<const std::uint8_t> jpeg);
 		// The size of the stream whose header was read last.
 		std::uint32_t width() const noexcept;
 		std::uint32_t height() const noexcept;
@@ -294,7 +303,7 @@ namespace libfiles
 		// Turns the JPEG as the EXIF orientation 1 to 8 asks - 6 a quarter turn clockwise - with
 		// encoder writing the result, every marker kept and the EXIF's sizes and orientation brought up
 		// to date. Anything but 2 to 8 is no turn. The coefficients it holds are judged against budget,
-		// in bytes. Throws encode_error when libjpeg fails part way.
+		// in bytes. Where libjpeg fails part way, the turn is invalid and error says why.
 		lossless_turn turn(std::span<const std::uint8_t> jpeg, jpeg_encoder& encoder, std::uint16_t orientation,
 		                   std::uint64_t budget) const;
 
@@ -351,11 +360,12 @@ namespace libfiles
 	// a JPEG, or its header is malformed or larger than a photo's (32 MiB).
 	std::vector<std::uint8_t> read_jpeg_header(reader& input);
 
-	// Encodes bgrx8 as an RGB PNG and bgra8 as RGBA - straight alpha - and rgbx16 and rgba16 the same at
-	// sixteen bits a channel, with the ICC profile - or an HDR picture's cICP, cLLI and mDCV chunks in its place - the
-	// XMP and the EXIF, or an EXIF holding only the orientation when there is none and the orientation is not 1.
-	// Throws encode_error.
-	encoded encode_png(const image_view& image, std::uint16_t orientation, const embedded_metadata& metadata);
+	// Encodes bgrx8 as an RGB PNG and bgra8 as RGBA - straight alpha - rgbx16 and rgba16 the same at sixteen bits a
+	// channel, and gray8 as a grayscale PNG, with the ICC profile - or an HDR picture's cICP, cLLI and mDCV chunks in
+	// its place - the XMP and the EXIF, or an EXIF holding only the view's orientation when there is none and the
+	// orientation is not 1. Fails with unsupported for another format, invalid_argument for a view that is not
+	// valid(), and codec_failed where libpng does; libpng's warnings are notes.
+	result<encoded> encode_png(const image_view& image, const embedded_metadata& metadata);
 
 	struct webp_options
 	{
@@ -374,10 +384,11 @@ namespace libfiles
 	};
 
 	// Encodes bgrx8 or bgra8, or nv12 lossily when its sides are even, as a WebP, with the ICC profile,
-	// the EXIF - or one holding only the orientation when there is none and the orientation is not 1 -
-	// and the XMP. data is empty when it cannot, and the notes say why.
-	encoded encode_webp(const image_view& image, std::uint16_t orientation, const embedded_metadata& metadata,
-	                    const webp_options& options);
+	// the EXIF - or one holding only the view's orientation when there is none and the orientation is not 1 -
+	// and the XMP. Fails with unsupported for another format or an HDR signal, invalid_argument for a view that
+	// is not valid() or options libwebp refuses, and codec_failed where libwebp does - its error in the message.
+	result<encoded> encode_webp(const image_view& image, const embedded_metadata& metadata,
+	                            const webp_options& options);
 
 	// How a still WebP was compressed - losslessly, or lossily at about this quality, 0 to 100, as libwebp
 	// estimates it from the quantizers its VP8 header holds - so that one written again as itself can be
@@ -403,21 +414,21 @@ namespace libfiles
 	};
 
 	// Encodes bgrx8 and rgbx16 as RGB and bgra8 and rgba16 as RGBA - straight alpha - as a JPEG XL of 8 or 16
-	// bits a sample. The orientation goes in the codestream, which a JPEG XL reader takes it from, and an
+	// bits a sample. The view's orientation goes in the codestream, which a JPEG XL reader takes it from, and an
 	// EXIF's orientation is brought into line with it. The ICC profile describes the pixels - or, for an HDR picture's
 	// signal, its description does, as the colour encoding and the intensity target; the EXIF and the XMP go in boxes
 	// of their own, uncompressed, so a reader without Brotli finds them. IPTC and Photoshop resources have no place in
-	// the format and are left out. data is empty when it cannot, and the notes say why.
-	encoded encode_jxl(const image_view& image, std::uint16_t orientation, const embedded_metadata& metadata,
-	                   const jxl_options& options);
+	// the format and are left out. Fails with unsupported for another format, invalid_argument for a view that is not
+	// valid(), and codec_failed where libjxl does.
+	result<encoded> encode_jxl(const image_view& image, const embedded_metadata& metadata, const jxl_options& options);
 
 	// Repacks a JPEG as a JPEG XL without loss, as libjxl's cjxl does by default: its coefficients compressed
 	// again, commonly a fifth smaller, and what libjxl needs to give the JPEG back byte for byte kept in a
 	// 'jbrd' box. Its EXIF and XMP go in boxes of their own, uncompressed, which that JPEG is given back from;
 	// its other segments - IPTC and Photoshop resources among them - are kept only in that box. The codestream
-	// takes its orientation from the EXIF. effort is libjxl's, 1 to 9. data is empty when libjxl cannot keep
-	// the JPEG - CMYK, arithmetic-coded, of 12 bits or damaged - and the notes say why.
-	encoded transcode_jpeg_to_jxl(std::span<const std::uint8_t> jpeg, int effort = 7);
+	// takes its orientation from the EXIF. effort is libjxl's, 1 to 9. Fails with unsupported where libjxl cannot
+	// keep the JPEG - CMYK, arithmetic-coded, of 12 bits or damaged - and the message says why.
+	result<encoded> transcode_jpeg_to_jxl(std::span<const std::uint8_t> jpeg, int effort = 7);
 
 	// The JPEG a JPEG XL repacked from one gives back: byte for byte the JPEG it was made from, but for the
 	// EXIF and XMP its boxes hold now. Empty for a JPEG XL made from pixels, or one whose boxes no longer fit
@@ -437,7 +448,8 @@ namespace libfiles
 	std::optional<jxl_compression> read_jxl_compression(std::span<const std::uint8_t> jxl);
 
 	// A gain map written with a picture: its pixels, bgrx8 - a grey map, its value in every channel, is written as one
-	// channel - and the metadata that applies it to the picture.
+	// channel - and the metadata that applies it to the picture. Its view's orientation is not read: a gain map is
+	// turned as its picture is.
 	struct gain_map_image
 	{
 		image_view image;
@@ -463,14 +475,15 @@ namespace libfiles
 	};
 
 	// Encodes bgrx8 and rgbx16 as RGB and bgra8 and rgba16 as RGBA - straight alpha - as an AVIF with libheif and
-	// libaom, at eight bits a sample, or ten or twelve from sixteen. The orientation is written as the image's
+	// libaom, at eight bits a sample, or ten or twelve from sixteen. The view's orientation is written as the image's
 	// rotation and mirror, which a HEIF reader turns the picture by, and an EXIF's orientation is brought into line
 	// with it. The ICC profile describes the pixels, sRGB without one - or, for an HDR picture's signal, its
 	// description does: the colour box's code points, the content light level and the mastering display. The EXIF and
-	// the XMP are items of their own, and a gain map is written as the options say. Built with LIBFILES_HEIF. data is
-	// empty when it cannot, and the notes say why.
-	encoded encode_avif(const image_view& image, std::uint16_t orientation, const embedded_metadata& metadata,
-	                    const avif_options& options);
+	// the XMP are items of their own, and a gain map is written as the options say. Built with LIBFILES_HEIF. Fails
+	// with unsupported for another format, invalid_argument for a view that is not valid(), and codec_failed where
+	// libheif or libaom does.
+	result<encoded> encode_avif(const image_view& image, const embedded_metadata& metadata,
+	                            const avif_options& options);
 
 	namespace test_hooks
 	{

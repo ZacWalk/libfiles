@@ -72,10 +72,10 @@ namespace libfiles::xmp::detail
 			return std::all_of(name.begin() + 5, name.end(), [](const char c) { return c >= '0' && c <= '9'; });
 		}
 
-		// Fatal faults, which the toolkit reports by throwing out of the parse.
+		// Fatal faults, which the toolkit reports by throwing out of the parse: a packet it rejects whole.
 		[[noreturn]] void fatal(const char* message)
 		{
-			throw error(message);
+			throw fault(message, libfiles::error::malformed);
 		}
 
 		class rdf_parser

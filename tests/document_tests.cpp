@@ -348,7 +348,7 @@ TEST("a document decoded whole keeps each frame's rows and palette, and a copy s
 	CHECK(frame.pixels == std::vector<std::uint8_t>({0xa0, 0, 0, 0, 0x40, 0, 0, 0}));
 
 	std::vector<std::uint32_t> bgra(6);
-	libfiles::copy_bgra(frame.rows(), bgra, 3, false);
+	CHECK(libfiles::copy_bgra(frame.rows(), bgra, 3, false));
 	CHECK(bgra == std::vector<std::uint32_t>({0xffffffff, 0xff000000, 0xffffffff, 0xff000000, 0xffffffff, 0xff000000}));
 
 	auto copy = document;
@@ -374,7 +374,7 @@ TEST("copy_bgra reads every storage as BGRA, indexed through its palette and the
 		rows.palette = palette;
 		rows.transparent = transparent;
 		std::vector<std::uint32_t> out(width);
-		libfiles::copy_bgra(rows, out, width, false);
+		if (!libfiles::copy_bgra(rows, out, width, false)) out.clear();
 		return out;
 	};
 
@@ -404,19 +404,27 @@ TEST("copy_bgra reads every storage as BGRA, indexed through its palette and the
 	rows.bottom_up = true;
 	rows.pixels = two_rows;
 	std::vector<std::uint32_t> out(2);
-	libfiles::copy_bgra(rows, out, 1, false);
+	CHECK(libfiles::copy_bgra(rows, out, 1, false));
 	CHECK(out == std::vector<std::uint32_t>({0xff020202, 0xff010101}));
-	libfiles::copy_bgra(rows, out, 1, true);
+	CHECK(libfiles::copy_bgra(rows, out, 1, true));
 	CHECK(out == std::vector<std::uint32_t>({0xff010101, 0xff020202}));
 
 	// An index past the palette, a destination too small, rows that do not hold what they describe, and a
 	// storage libfiles does not name.
-	CHECK_THROWS(read(s::indexed8, {4}, 1, four));
+	CHECK(read(s::indexed8, {4}, 1, four).empty());
+	auto past = rows;
+	const std::vector<std::uint8_t> indices = {1, 0, 0, 0, 9, 0, 0, 0};
+	past.storage = s::indexed8;
+	past.bottom_up = false;
+	past.pixels = indices;
+	past.palette = four;
+	CHECK(libfiles::copy_bgra(past, out, 1, false).error() == libfiles::error::malformed);
+	CHECK(out.front() == four[1]);
 	std::vector<std::uint32_t> small(1);
-	CHECK_THROWS(libfiles::copy_bgra(rows, small, 1, false));
+	CHECK(libfiles::copy_bgra(rows, small, 1, false).error() == libfiles::error::invalid_argument);
 	auto unnamed = rows;
 	unnamed.storage = static_cast<s>(200);
-	CHECK_THROWS(libfiles::copy_bgra(unnamed, out, 1, false));
+	CHECK(libfiles::copy_bgra(unnamed, out, 1, false).error() == libfiles::error::invalid_argument);
 	rows.stride = 2;
-	CHECK_THROWS(libfiles::copy_bgra(rows, out, 1, false));
+	CHECK(libfiles::copy_bgra(rows, out, 1, false).error() == libfiles::error::invalid_argument);
 }

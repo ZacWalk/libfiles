@@ -103,7 +103,11 @@ namespace libfiles
 	{
 		scan_result result;
 
-		if (r.size() < 16) return result;
+		if (r.size() < 16)
+		{
+			result.error_code = error::truncated;
+			return result;
+		}
 
 		auto format = image_format::unknown;
 
@@ -128,6 +132,8 @@ namespace libfiles
 			}
 
 			result.format = format;
+			if (!result.success)
+				result.error_code = can_scan(format) ? error::malformed : error::unsupported;
 
 			if (!result.metadata.exif.empty())
 			{
@@ -136,10 +142,18 @@ namespace libfiles
 				result.exif_thumbnail = summary.thumbnail;
 			}
 		}
-		catch (const std::exception& e)
+		catch (const read_error& e)
 		{
 			result = {};
 			result.format = format;
+			result.error_code = e.code;
+			result.error = e.what();
+		}
+		catch (const detail::format_error& e)
+		{
+			result = {};
+			result.format = format;
+			result.error_code = error::malformed;
 			result.error = e.what();
 		}
 

@@ -8,6 +8,7 @@
 // describes to sRGB, and an edit of that rendition back into them.
 
 #include "test.h"
+#include "builders.h"
 #include "icc_corpus.h"
 
 #include "libfiles/icc.h"
@@ -559,7 +560,8 @@ namespace
 
 	image_view row_view(const std::vector<std::uint8_t>& row)
 	{
-		return {row.data(), row.size(), static_cast<std::uint32_t>(row.size() / 4), 1, pixel_format::bgrx8};
+		return test_build::view_of(row.data(), row.size(), static_cast<std::uint32_t>(row.size() / 4), 1,
+		                           pixel_format::bgrx8);
 	}
 
 	pixel_buffer row_buffer(std::vector<std::uint8_t>& row)
@@ -607,7 +609,12 @@ TEST("icc mapping to sRGB is for colours other than sRGB's, of a profile of colo
 	// What needs no mapping is refused, and nothing written.
 	const auto row = bgrx_row({{187, 105, 62}});
 	std::vector<std::uint8_t> out(row.size(), 0xAB);
-	CHECK(!map_icc_to_srgb(row_view(row), icc_corpus::srgb_parametric(), row_buffer(out)));
+	CHECK(map_icc_to_srgb(row_view(row), icc_corpus::srgb_parametric(), row_buffer(out)).error() ==
+	      libfiles::error::unsupported);
+	CHECK(out == std::vector<std::uint8_t>(row.size(), 0xAB));
+	// As is memory too narrow for the row.
+	CHECK(map_icc_to_srgb(row_view(row), corpus(display_p3), {out.data(), 2}).error() ==
+	      libfiles::error::invalid_argument);
 	CHECK(out == std::vector<std::uint8_t>(row.size(), 0xAB));
 
 	// Every profile of the corpus, whole, cut short and corrupted, is answered without a fault, and mapped where
@@ -675,6 +682,7 @@ TEST("icc carrying an sRGB edit into a profile's colours keeps what it left, and
 
 	// Colours of modest saturation, inside sRGB once mapped, so the rendition loses nothing of them.
 	std::vector<rgb> colours;
+	colours.reserve(16);
 	for (auto i = 0; i < 16; ++i) colours.push_back({100 + i * 5, 90 + i * 4, 120 - i * 3});
 
 	const auto original = bgrx_row(colours);
@@ -703,8 +711,7 @@ TEST("icc carrying an sRGB edit into a profile's colours keeps what it left, and
 	std::vector<std::uint16_t> wide;
 	for (const auto& [r, g, b] : colours)
 		wide.insert(wide.end(), {std::uint16_t(r * 257 + 3), std::uint16_t(g * 257), std::uint16_t(b * 257), 0xFFFF});
-	const image_view wide_view{reinterpret_cast<const std::uint8_t*>(wide.data()), wide.size() * 2, 16, 1,
-	                           pixel_format::rgbx16};
+	const auto wide_view = test_build::view_of(wide.data(), wide.size() * 2, 16, 1, pixel_format::rgbx16);
 	auto wide_carried = wide;
 	CHECK(carry_srgb_edit(wide_view, p3, row_view(before), row_view(after),
 	                      {reinterpret_cast<std::uint8_t*>(wide_carried.data()), wide.size() * 2}));

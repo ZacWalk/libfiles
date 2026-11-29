@@ -1351,9 +1351,9 @@ namespace libfiles::detail
 		private:
 			void find_packets()
 			{
-				// The sync byte repeating every 188 bytes from the start, or every 192 after the 4-byte
-				// arrival time M2TS puts before each packet.
-				std::array<std::uint8_t, 8 * 192 + 4> head{};
+				// The packets identify finds: the sync byte every 188 bytes, every 192 after the 4-byte arrival
+				// time M2TS puts before each packet, or every 204 before the 16 bytes of parity DVB puts after.
+				std::array<std::uint8_t, 9 * 204> head{};
 				const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(_size, head.size()));
 				_r.read(0, head.data(), size);
 
@@ -1364,15 +1364,46 @@ namespace libfiles::detail
 					return count;
 				};
 
-				const auto plain = run(0, packet_size);
-				const auto prefixed = run(4, 192);
-				if (plain < 2 && prefixed < 2) throw format_error("no transport stream packets begin the file");
-
-				if (prefixed > plain)
+				struct layout
 				{
-					_unit = 192;
-					_prefix = 4;
+					std::size_t unit;
+					std::size_t prefix;
+				};
+				constexpr layout layouts[] = {{packet_size, 0}, {192, 4}, {204, 0}};
+
+				// From the start, the form with the longest run; 188 bytes where another is no longer.
+				std::size_t longest = 0;
+
+				for (const auto& l : layouts)
+				{
+					const auto count = run(l.prefix, l.unit);
+
+					if (count > longest)
+					{
+						longest = count;
+						_unit = l.unit;
+						_prefix = l.prefix;
+					}
 				}
+
+				if (longest >= 2) return;
+
+				// A capture that began partway through a packet, from the first whole one: four sync bytes in
+				// a row tell it from a stray 'G'. Begun within an arrival time, it reads from the next packet.
+				for (std::size_t sync = 1; sync < 204; ++sync)
+				{
+					for (const auto& l : layouts)
+					{
+						if (run(sync, l.unit) < 4) continue;
+
+						_unit = l.unit;
+						_prefix = l.prefix;
+						_first = sync >= l.prefix ? sync - l.prefix : sync + l.unit - l.prefix;
+						return;
+					}
+				}
+
+				throw format_error("no transport stream packets begin the file");
 			}
 
 			// The next unit at or after from whose sync byte two more follow a packet apart - fewer at the
@@ -1814,8 +1845,9 @@ namespace libfiles::detail
 
 				add_structure_section(rows, "Transport stream", "ts.summary", true);
 				add_structure_row(rows, "Packets",
-				                  _prefix != 0 ? "192 bytes: a 4-byte arrival time, then a 188-byte packet"
-				                               : "188 bytes",
+				                  _prefix != 0  ? "192 bytes: a 4-byte arrival time, then a 188-byte packet"
+				                  : _unit > 192 ? "204 bytes: a 188-byte packet, then 16 bytes of parity"
+				                                : "188 bytes",
 				                  std::format("{} bytes", _unit));
 				add_structure_row(rows, "First packet", std::format("offset {}", _first));
 				add_structure_row(rows, "Read",
@@ -1876,7 +1908,8 @@ namespace libfiles::detail
 			scan_intent _intent;
 			media_scan_result& _out;
 			std::uint64_t _size;
-			// A packet's unit in the file - 188 bytes, or 192 with M2TS's prefix - and where the first begins.
+			// A packet's unit in the file - 188 bytes, 192 with M2TS's prefix, or 204 with DVB's parity - and
+			// where the first whole one begins.
 			std::uint64_t _unit = packet_size;
 			std::uint64_t _prefix = 0;
 			std::uint64_t _first = 0;

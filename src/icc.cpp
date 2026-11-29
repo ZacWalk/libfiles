@@ -11,6 +11,7 @@
 #include "libfiles/icc.h"
 
 #include "hdr_internal.h"
+#include "pixels_internal.h"
 
 #include <algorithm>
 #include <array>
@@ -1113,10 +1114,15 @@ namespace libfiles
 			return result;
 		}
 
-		bool fits(const image_view& view, const std::uint32_t width, const std::uint32_t height)
+		bool fits(const image_view& view, const int width, const int height)
 		{
-			return view.pixels && view.width == width && view.height == height && is_mappable(view.format) &&
-			       view.stride >= std::size_t{width} * (is_wide(view.format) ? 8 : 4);
+			return view.valid() && view.width == width && view.height == height && is_mappable(view.format);
+		}
+
+		// The bytes a row of a view that fits takes.
+		std::size_t row_bytes(const image_view& view)
+		{
+			return static_cast<std::size_t>(view.width) * static_cast<std::size_t>(bytes_per_pixel(view.format));
 		}
 
 		// A byte a channel, mapped with integer tables alone, as fast as a display's decode needs: each output channel
@@ -1162,12 +1168,12 @@ namespace libfiles
 				return encode[static_cast<std::size_t>(std::clamp(sum, 0, byte_white))];
 			};
 
-			for (std::uint32_t y = 0; y < pixels.height; ++y)
+			for (auto y = 0; y < pixels.height; ++y)
 			{
-				const auto* source = pixels.pixels + pixels.stride * y;
-				auto* target = out.pixels + out.stride * y;
+				const auto* source = detail::row_of(pixels, y);
+				auto* target = out.pixels + out.stride * static_cast<std::size_t>(y);
 
-				for (std::uint32_t x = 0; x < pixels.width; ++x, source += 4, target += 4)
+				for (auto x = 0; x < pixels.width; ++x, source += 4, target += 4)
 				{
 					const auto b = source[0];
 					const auto g = source[1];
@@ -1213,17 +1219,22 @@ namespace libfiles
 		return icc_srgb_mapping(profile) == srgb_mapping::mapped;
 	}
 
-	bool map_icc_to_srgb(const image_view& pixels, const std::span<const std::uint8_t> profile, const pixel_buffer& out)
+	result<void> map_icc_to_srgb(const image_view& pixels, const std::span<const std::uint8_t> profile,
+	                             const pixel_buffer& out)
 	{
-		if (!fits(pixels, pixels.width, pixels.height) || !out.pixels) return false;
+		if (!is_mappable(pixels.format))
+			return {error::unsupported, "the pixels are not bgrx8, bgra8, rgbx16 or rgba16"};
+		if (!fits(pixels, pixels.width, pixels.height) || !out.pixels || out.stride < row_bytes(pixels))
+			return {error::invalid_argument, "the pixels or the memory for their mapping do not hold the picture"};
 
 		const auto t = transform_of(profile);
-		if (!t || is_identity(*t)) return false;
+		if (!t) return {error::unsupported, "the profile is not one libfiles maps to sRGB"};
+		if (is_identity(*t)) return {error::unsupported, "the profile is sRGB's own: there is nothing to map"};
 
 		if (!is_wide(pixels.format))
 		{
 			map_bytes(pixels, *t, out);
-			return true;
+			return {};
 		}
 
 		const pixel_access access{pixels.format};
@@ -1234,13 +1245,14 @@ namespace libfiles
 
 		const auto encode = encode_table([](const double v) { return detail::srgb_encode(v); });
 		const auto to_srgb = to_float(t->to_srgb);
+		const auto width = static_cast<std::uint32_t>(pixels.width);
 
-		for (std::uint32_t y = 0; y < pixels.height; ++y)
+		for (auto y = 0; y < pixels.height; ++y)
 		{
-			const auto* const source = pixels.pixels + pixels.stride * y;
-			auto* const target = out.pixels + out.stride * y;
+			const auto* const source = detail::row_of(pixels, y);
+			auto* const target = out.pixels + out.stride * static_cast<std::size_t>(y);
 
-			for (std::uint32_t x = 0; x < pixels.width; ++x)
+			for (std::uint32_t x = 0; x < width; ++x)
 			{
 				const auto v = access.read(source, x);
 				const std::array light{linear[0][v[0]], linear[1][v[1]], linear[2][v[2]]};
@@ -1253,20 +1265,25 @@ namespace libfiles
 			}
 		}
 
-		return true;
+		return {};
 	}
 
-	bool carry_srgb_edit(const image_view& pixels, const std::span<const std::uint8_t> profile,
-	                     const image_view& before, const image_view& after, const pixel_buffer& out)
+	result<void> carry_srgb_edit(const image_view& pixels, const std::span<const std::uint8_t> profile,
+	                             const image_view& before, const image_view& after, const pixel_buffer& out)
 	{
+		if (!is_mappable(pixels.format) || !is_mappable(before.format) || !is_mappable(after.format))
+			return {error::unsupported, "the pixels are not bgrx8, bgra8, rgbx16 or rgba16"};
+
 		if (!fits(pixels, pixels.width, pixels.height) || !fits(before, pixels.width, pixels.height) ||
-		    !fits(after, pixels.width, pixels.height) || !out.pixels)
+		    !fits(after, pixels.width, pixels.height) || !out.pixels || out.stride < row_bytes(pixels))
 		{
-			return false;
+			return {error::invalid_argument,
+			        "the pixels, their renditions and the memory for the edit are not one size"};
 		}
 
 		const auto t = transform_of(profile);
-		if (!t || is_identity(*t)) return false;
+		if (!t) return {error::unsupported, "the profile is not one libfiles maps to sRGB"};
+		if (is_identity(*t)) return {error::unsupported, "the profile is sRGB's own: there is nothing to carry"};
 
 		const pixel_access access{pixels.format};
 		const pixel_access before_access{before.format};
@@ -1294,15 +1311,16 @@ namespace libfiles
 
 		// ISO 21496-1's offset: near black the edit's change is added rather than multiplied, and a zero is no pole.
 		constexpr float offset = 1.0f / 64.0f;
+		const auto width = static_cast<std::uint32_t>(pixels.width);
 
-		for (std::uint32_t y = 0; y < pixels.height; ++y)
+		for (auto y = 0; y < pixels.height; ++y)
 		{
-			const auto* const source = pixels.pixels + pixels.stride * y;
-			const auto* const was = before.pixels + before.stride * y;
-			const auto* const now = after.pixels + after.stride * y;
-			auto* const target = out.pixels + out.stride * y;
+			const auto* const source = detail::row_of(pixels, y);
+			const auto* const was = detail::row_of(before, y);
+			const auto* const now = detail::row_of(after, y);
+			auto* const target = out.pixels + out.stride * static_cast<std::size_t>(y);
 
-			for (std::uint32_t x = 0; x < pixels.width; ++x)
+			for (std::uint32_t x = 0; x < width; ++x)
 			{
 				const auto v = access.read(source, x);
 				const auto b = before_access.read(was, x);
@@ -1330,6 +1348,6 @@ namespace libfiles
 			}
 		}
 
-		return true;
+		return {};
 	}
 }

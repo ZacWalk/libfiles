@@ -788,8 +788,8 @@ TEST("exif numbers are overwritten where they stand, and nothing else changes")
 		CHECK_EQ(libfiles::set_exif_numbers(block, numbers), 6u);
 		CHECK_EQ(block.size(), original.size());
 
-		const auto exif = *field_value(block, little, 8, 0x8769, 4);
-		const auto interop = *field_value(block, little, exif, 0xa005, 4);
+		const auto exif = field_value(block, little, 8, 0x8769, 4).value();
+		const auto interop = field_value(block, little, exif, 0xa005, 4).value();
 		const auto ifd1 = read_number(block, little, 8 + 2 + 12 * 2, 4);
 
 		CHECK(field_value(block, little, 8, 0x0112, 2) == 1u);
@@ -839,7 +839,7 @@ TEST("exif numbers overwrite every entry with their tag, so the block reads back
 		CHECK_EQ(libfiles::set_exif_numbers(block, numbers), 4u);
 		// The reader takes the last Orientation in IFD0, so the writer has to reach it.
 		CHECK(libfiles::read_exif(block).orientation == 1);
-		const auto exif = *field_value(block, little, 8, 0x8769, 4);
+		const auto exif = field_value(block, little, 8, 0x8769, 4).value();
 		CHECK_EQ(read_number(block, little, exif + 2 + 8, 2), 400u);
 		CHECK_EQ(read_number(block, little, exif + 2 + 12 + 8, 4), 400u);
 	}

@@ -465,3 +465,45 @@ TEST("the reduction for a target is the largest power of two that still covers i
 	CHECK_EQ(libfiles::scale_denominator_for(4000, 3000, 2001, 10), 1u);
 	CHECK_EQ(libfiles::scale_denominator_for(7, 7, 1, 1), 4u);
 }
+
+TEST("a frame's view is the memory a decode wrote, and a view is valid only where it names pixels")
+{
+	std::array<std::uint8_t, 64> memory{};
+	libfiles::frame_info frame;
+	frame.width = 4;
+	frame.height = 2;
+	frame.format = libfiles::pixel_format::nv12;
+	frame.limited_range = true;
+	frame.orientation = 6;
+
+	const auto view = frame.view({memory.data(), 8});
+	CHECK(view.pixels == memory.data() && view.stride == 8 && view.width == 4 && view.height == 2);
+	CHECK(view.format == libfiles::pixel_format::nv12 && view.limited_range && view.orientation == 6);
+	// The chroma follows the luma, as a decode writes it.
+	CHECK(view.chroma == nullptr && view.valid());
+
+	auto v = view;
+	v.stride = 3;
+	CHECK(!v.valid());
+	v = view;
+	v.width = 0;
+	CHECK(!v.valid());
+	v = view;
+	v.pixels = nullptr;
+	CHECK(!v.valid());
+	// A chroma plane of its own must hold a row of pairs.
+	v = view;
+	v.chroma = memory.data() + 32;
+	v.chroma_stride = 2;
+	CHECK(!v.valid());
+	v.chroma_stride = 4;
+	CHECK(v.valid());
+
+	v = view;
+	v.format = libfiles::pixel_format::rgbx16;
+	CHECK(!v.valid());
+	v.stride = 32;
+	CHECK(v.valid());
+	v.format = static_cast<libfiles::pixel_format>(200);
+	CHECK(!v.valid());
+}

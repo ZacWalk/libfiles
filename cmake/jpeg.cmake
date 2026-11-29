@@ -1,13 +1,15 @@
 # libjpeg-turbo for libfiles' JPEG decoder and for its consumers, fetched as the release archive at
-# its SHA-256 (cmake/dd-dependencies.json) and built by this recipe. The source lists, the SIMD wiring
-# and the configuration headers in cmake/libjpeg-turbo/ are Diffractor's, which shipped them; the
-# fetched tree is upstream's own, unmodified. CMakeLists.txt includes this when LIBFILES_JPEG is on.
+# its SHA-256 (cmake/dd-dependencies.json) and built by this recipe. The source lists, the x86 SIMD
+# wiring and the configuration headers in cmake/libjpeg-turbo/ are Diffractor's, which shipped them; the
+# Neon wiring and cmake/libjpeg-turbo/arm/ are libfiles', after upstream's build for ARM64. The fetched
+# tree is upstream's own, unmodified. CMakeLists.txt includes this when LIBFILES_JPEG is on.
 #
 # The configuration headers are reached by a quoted include from jpeglib.h. The fetched tree holds
 # none, so the quoted search falls through to the include path, where this recipe puts libfiles' own.
 #
 # The 8-bit library takes NASM SIMD on x86-64 and x86, the assembler found as cmake/nasm.cmake finds
-# it. Without one, and on other architectures, the C paths are built - the same pixels, more slowly.
+# it, and Neon on ARM64: upstream's intrinsics, which every ARM64 compiler builds - MSVC, GCC and Clang.
+# Without NASM, and on other architectures, the C paths are built - the same pixels, more slowly.
 
 include_guard(GLOBAL)
 include("${CMAKE_CURRENT_LIST_DIR}/../.dd/dependencies.cmake")
@@ -25,6 +27,10 @@ if(NOT CMAKE_ASM_NASM_COMPILER_LOADED)
     set(_lf_jpeg_simd_dir "")
 endif()
 
+if(_lf_arm64)
+    set(_lf_jpeg_simd_dir "arm")
+endif()
+
 dd_dependency_arguments("${_lf_manifest}" libjpeg-turbo _lf_jpeg_acquisition)
 FetchContent_Declare(libjpeg_turbo ${_lf_jpeg_acquisition} SOURCE_SUBDIR "no-cmake-project")
 FetchContent_MakeAvailable(libjpeg_turbo)
@@ -38,7 +44,7 @@ else()
     set(_lf_jpeg_config "${CMAKE_CURRENT_LIST_DIR}/libjpeg-turbo/gcc")
 endif()
 
-# The 8-bit library, without the NEON, TurboJPEG and test sources.
+# The 8-bit library, without the TurboJPEG and test sources.
 set(_lf_jpeg_sources_8
     jaricom.c jcapimin.c jcapistd.c jcarith.c jccoefct.c jccolor.c jcdctmgr.c jcdiffct.c
     jchuff.c jcinit.c jclhuff.c jclossls.c jcmainct.c jcmarker.c jcmaster.c jcomapi.c
@@ -72,7 +78,17 @@ target_compile_definitions(libfiles-jpeg16 PRIVATE BITS_IN_JSAMPLE=16)
 
 set(_lf_jpeg_simd_sources "")
 
-if(_lf_jpeg_simd_dir)
+if(_lf_jpeg_simd_dir STREQUAL "arm")
+    # What upstream's simd/CMakeLists.txt builds for 64-bit Arm: intrinsics throughout, as this release has no
+    # Arm assembly. Its build generates neon-compat.h from simd/arm/neon-compat.h.in; libfiles carries it in
+    # cmake/libjpeg-turbo/arm/, as that build wrote it with MSVC for ARM64 and with GCC for aarch64.
+    set(_lf_jpeg_simd_sources
+        arm/jccolor-neon.c arm/jcgray-neon.c arm/aarch64/jchuff-neon.c arm/jcphuff-neon.c arm/jcsample-neon.c
+        arm/jdcolor-neon.c arm/jdmerge-neon.c arm/jdsample-neon.c arm/jfdctfst-neon.c arm/jfdctint-neon.c
+        arm/jidctfst-neon.c arm/jidctint-neon.c arm/jidctred-neon.c arm/jquanti-neon.c arm/aarch64/jsimdcpu.c
+        jsimd.c)
+    list(TRANSFORM _lf_jpeg_simd_sources PREPEND "${_lf_jpeg_simd}/")
+elseif(_lf_jpeg_simd_dir)
     file(GLOB _lf_jpeg_asm "${_lf_jpeg_simd}/${_lf_jpeg_simd_dir}/*.asm")
 
     # The *ext-*.asm files are %include fragments their parents assemble once per pixel format, with
@@ -109,6 +125,10 @@ add_library(libfiles::jpeg ALIAS libfiles-jpeg)
 target_include_directories(libfiles-jpeg PUBLIC "${_lf_jpeg_src}" "${_lf_jpeg_config}" "${CMAKE_CURRENT_LIST_DIR}/libjpeg-turbo")
 target_include_directories(libfiles-jpeg PRIVATE "${_lf_jpeg_simd}" "${_lf_jpeg_simd}/${_lf_jpeg_simd_dir}")
 
+if(_lf_jpeg_simd_dir STREQUAL "arm")
+    target_include_directories(libfiles-jpeg PRIVATE "${CMAKE_CURRENT_LIST_DIR}/libjpeg-turbo/arm")
+endif()
+
 foreach(_lf_target IN ITEMS libfiles-jpeg12 libfiles-jpeg16)
     target_include_directories(${_lf_target} PRIVATE "${_lf_jpeg_src}" "${_lf_jpeg_config}" "${CMAKE_CURRENT_LIST_DIR}/libjpeg-turbo")
 endforeach()
@@ -127,4 +147,4 @@ foreach(_lf_target IN ITEMS libfiles-jpeg libfiles-jpeg12 libfiles-jpeg16)
     target_compile_options(${_lf_target} PRIVATE $<$<COMPILE_LANGUAGE:C>:-w>)
 endforeach()
 
-set(LIBFILES_JPEG_SIMD "${_lf_jpeg_simd_dir}" CACHE INTERNAL "The SIMD libjpeg-turbo was built with, or empty")
+set(LIBFILES_JPEG_SIMD "${_lf_jpeg_simd_dir}" CACHE INTERNAL "The SIMD libjpeg-turbo was built with - x86_64, i386 or arm - or empty")

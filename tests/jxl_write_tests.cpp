@@ -57,7 +57,7 @@ namespace
 		auto plan = libfiles::plan_update(r, u);
 
 		libfiles::memory_stream out;
-		if (plan.ok()) libfiles::write_updated(r, plan, out);
+		if (plan.ok()) CHECK(libfiles::write_updated(r, plan, out));
 		return {out.bytes(), std::move(plan)};
 	}
 
@@ -204,7 +204,7 @@ namespace
 
 	bytes packet_bytes(const libfiles::xmp::meta& meta, const libfiles::xmp::serialize_options& options = {})
 	{
-		return to_bytes(meta.serialize(options));
+		return to_bytes(*meta.serialize(options));
 	}
 
 	// An EXIF block as a camera leaves one: a description and the time the picture was taken.
@@ -543,7 +543,10 @@ namespace
 		}
 
 		libfiles::jpeg_encoder encoder;
-		return encoder.encode(width, height, pixels.data(), std::size_t{width} * 4, 1, metadata, {});
+		auto jpeg = encoder.encode(test_build::view_of(pixels.data(), std::size_t{width} * 4, width, height,
+		                                               libfiles::pixel_format::bgrx8),
+		                           metadata, {});
+		return jpeg ? std::move(jpeg->data) : bytes{};
 	}
 
 	// The JPEG XL libjxl makes from a JPEG, keeping what it needs to give the JPEG back.
@@ -731,10 +734,10 @@ namespace
 	bytes libjxl_srgb_profile()
 	{
 		bytes rgb(std::size_t{8} * 8 * 4, 0x80);
-		const libfiles::image_view view{rgb.data(), 32, 8, 8, libfiles::pixel_format::bgrx8};
+		const auto view = test_build::view_of(rgb.data(), 32, 8, 8, libfiles::pixel_format::bgrx8);
 		libfiles::jxl_options lossless;
 		lossless.lossless = true;
-		const auto plain = libfiles::encode_jxl(view, 1, {}, lossless).data;
+		const auto plain = libfiles::encode_jxl(view, {}, lossless)->data;
 
 		bytes icc;
 		auto* const decoder = JxlDecoderCreate(nullptr);
@@ -797,10 +800,10 @@ TEST("a jpeg xl's orientation is written in its codestream whatever its header h
 		if (e.exif) metadata.exif = std::span(exif).subspan(4);
 		libfiles::jxl_options options;
 		options.lossless = e.lossless;
-		const auto encoded = libfiles::encode_jxl(view, e.orientation, metadata, options);
-		CHECK(!encoded.data.empty());
-		CHECK(encoded.notes.empty());
-		const auto& file = encoded.data;
+		const auto encoded = libfiles::encode_jxl(test_build::turned(view, e.orientation), metadata, options);
+		CHECK(encoded && !encoded->data.empty());
+		CHECK(encoded->notes.empty());
+		const auto& file = encoded->data;
 
 		const auto meta = rated(4);
 		libfiles::metadata_update u{e.packet ? &meta : nullptr};

@@ -39,9 +39,28 @@
 
 namespace libfiles
 {
+	using encode_detail::encode_error;
+
 	namespace
 	{
 		constexpr std::uint64_t default_working_bytes = 256ull * 1024 * 1024;
+
+		// An image_view's rows as the native writers count them, unsigned: for a view encode_document has found
+		// valid().
+		struct view_rows
+		{
+			const std::uint8_t* pixels = nullptr;
+			std::size_t stride = 0;
+			std::uint32_t width = 0;
+			std::uint32_t height = 0;
+			pixel_format format = pixel_format::bgrx8;
+		};
+
+		view_rows rows_of(const image_view& view)
+		{
+			return {view.pixels, static_cast<std::size_t>(view.stride), static_cast<std::uint32_t>(view.width),
+			        static_cast<std::uint32_t>(view.height), view.format};
+		}
 
 		document_encode_result unsupported(std::string message)
 		{
@@ -200,38 +219,33 @@ namespace libfiles
 			}
 			if (!metadata.xmp.empty())
 			{
-				try
+				xmp::meta packet;
+				packet.parse(std::string_view(reinterpret_cast<const char*>(metadata.xmp.data()), metadata.xmp.size()));
+				bool changed = false;
+				const auto set = [&](const std::string_view ns, const char* name, const std::uint32_t value)
 				{
-					xmp::meta packet;
-					packet.parse(
-						std::string_view(reinterpret_cast<const char*>(metadata.xmp.data()), metadata.xmp.size()));
-					bool changed = false;
-					const auto set = [&](const std::string_view ns, const char* name, const std::uint32_t value)
+					if (packet.exists(ns, name))
 					{
-						if (packet.exists(ns, name))
-						{
-							packet.set_property(ns, name, std::to_string(value));
-							changed = true;
-						}
-					};
-					set(xmp::ns::tiff, "Orientation", 1);
-					set(xmp::ns::tiff, "ImageWidth", width);
-					set(xmp::ns::tiff, "ImageLength", height);
-					set(xmp::ns::exif, "PixelXDimension", width);
-					set(xmp::ns::exif, "PixelYDimension", height);
-					if (changed)
-					{
-						xmp_storage = [&]
-						{
-							const auto serialized = packet.serialize();
-							return std::vector<std::uint8_t>(serialized.begin(), serialized.end());
-						}();
-						metadata.xmp = xmp_storage;
+						packet.set_property(ns, name, std::to_string(value));
+						changed = true;
 					}
-				}
-				catch (const xmp::error& error)
+				};
+				set(xmp::ns::tiff, "Orientation", 1);
+				set(xmp::ns::tiff, "ImageWidth", width);
+				set(xmp::ns::tiff, "ImageLength", height);
+				set(xmp::ns::exif, "PixelXDimension", width);
+				set(xmp::ns::exif, "PixelYDimension", height);
+				if (const auto status = packet.status(); !status)
+					throw encode_error(std::string("XMP orientation cannot be normalized: ") +
+					                   std::string(status.message()));
+				if (changed)
 				{
-					throw encode_error(std::string("XMP orientation cannot be normalized: ") + error.what());
+					const auto serialized = packet.serialize();
+					if (!serialized)
+						throw encode_error(std::string("XMP orientation cannot be normalized: ") +
+						                   std::string(serialized.message()));
+					xmp_storage.assign(serialized->begin(), serialized->end());
+					metadata.xmp = xmp_storage;
 				}
 			}
 		}
@@ -406,9 +420,10 @@ namespace libfiles
 			return result;
 		}
 
-		document_encode_result encode_bmp_image(const image_view& image, const document_info& info,
+		document_encode_result encode_bmp_image(const image_view& view, const document_info& info,
 		                                        const document_encode_options& options)
 		{
+			const auto image = rows_of(view);
 			if (image.format != pixel_format::bgrx8 && image.format != pixel_format::bgra8)
 				return unsupported("BMP row encoding accepts only four-byte BGR rows");
 			if (image.width > static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()) ||
@@ -1001,10 +1016,11 @@ namespace libfiles
 			}
 		}
 
-		document_encode_result encode_tiff_image(const image_view& image, const document_info& info,
+		document_encode_result encode_tiff_image(const image_view& view, const document_info& info,
 		                                         const embedded_metadata& metadata,
 		                                         const document_encode_options& options)
 		{
+			const auto image = rows_of(view);
 			if (image.format != pixel_format::bgrx8 && image.format != pixel_format::bgra8)
 				return unsupported("TIFF row encoding accepts BGRX8 or BGRA8");
 			auto normalized_metadata = metadata;
@@ -1368,23 +1384,27 @@ namespace libfiles
 				}
 				if (frame.storage == document_storage::bgr24) jpeg.bgr24 = true;
 
-				encoder.start(frame.width, frame.height, 1, metadata, jpeg);
+				if (const auto started = encoder.start(frame.width, frame.height, 1, metadata, jpeg); !started)
+					return failed(std::string(started.message()));
 				std::vector<std::uint8_t*> rows(1);
 				while (encoder.next_row() < frame.height)
 				{
 					if (cancelled(options))
 					{
-						encoder.complete(true);
+						(void)encoder.complete(true);
 						fail_cancelled(result);
 						return result;
 					}
 					const auto y = encoder.next_row();
 					const auto* const source = frame.pixels.data() + static_cast<std::size_t>(y) * frame.stride;
 					rows[0] = const_cast<std::uint8_t*>(source);
-					encoder.write_rows(rows.data(), 1);
+					if (const auto written = encoder.write_rows(rows.data(), 1); !written)
+						return failed(std::string(written.message()));
 					progress(options, encoder.next_row(), frame.height);
 				}
-				result.data = encoder.complete();
+				auto completed = encoder.complete();
+				if (!completed) return failed(std::string(completed.message()));
+				result.data = std::move(*completed);
 				result.warnings = encoder.notes();
 				result.success = !result.data.empty();
 				if (!result.success) result.error = "JPEG encoder produced no data";
@@ -1403,10 +1423,11 @@ namespace libfiles
 			}
 		}
 
-		document_encode_result encode_jpeg_image(const image_view& image, const document_info& info,
+		document_encode_result encode_jpeg_image(const image_view& view, const document_info& info,
 		                                         const embedded_metadata& metadata,
 		                                         const document_encode_options& options)
 		{
+			const auto image = rows_of(view);
 			if (image.format != pixel_format::bgrx8 && image.format != pixel_format::bgra8)
 				return unsupported("JPEG row encoding accepts BGRX8 or BGRA8");
 			try
@@ -1423,24 +1444,29 @@ namespace libfiles
 				jpeg.legacy_density = options.legacy_compatibility;
 				jpeg.pixels_per_meter_x = info.has_resolution ? info.pixels_per_meter_x : options.pixels_per_meter_x;
 				jpeg.pixels_per_meter_y = info.has_resolution ? info.pixels_per_meter_y : options.pixels_per_meter_y;
-				encoder.start(image.width, image.height, 1, normalized_metadata, jpeg);
+				if (const auto started = encoder.start(image.width, image.height, 1, normalized_metadata, jpeg);
+				    !started)
+					return failed(std::string(started.message()));
 				std::vector<std::uint8_t*> rows(1);
 				while (encoder.next_row() < image.height)
 				{
 					if (cancelled(options))
 					{
-						encoder.complete(true);
+						(void)encoder.complete(true);
 						document_encode_result result;
 						fail_cancelled(result);
 						return result;
 					}
 					const auto y = encoder.next_row();
 					rows[0] = const_cast<std::uint8_t*>(image.pixels + static_cast<std::size_t>(y) * image.stride);
-					encoder.write_rows(rows.data(), 1);
+					if (const auto written = encoder.write_rows(rows.data(), 1); !written)
+						return failed(std::string(written.message()));
 					progress(options, encoder.next_row(), image.height);
 				}
 				document_encode_result result;
-				result.data = encoder.complete();
+				auto completed = encoder.complete();
+				if (!completed) return failed(std::string(completed.message()));
+				result.data = std::move(*completed);
 				result.warnings = encoder.notes();
 				result.success = !result.data.empty();
 				if (image.format == pixel_format::bgra8)
@@ -1554,12 +1580,11 @@ namespace libfiles
 	                                       const document_info& info, const embedded_metadata& metadata,
 	                                       const document_encode_options& options)
 	{
-		if (!image.pixels || image.width == 0 || image.height == 0) return failed("invalid image rows");
-		const auto bpp = image.format == pixel_format::nv12 ? 1u : 4u;
-		if (image.format == pixel_format::nv12 || image.width > std::numeric_limits<std::size_t>::max() / bpp ||
-		    image.stride < static_cast<std::size_t>(image.width) * bpp)
+		if (image.format == pixel_format::nv12)
 			return unsupported("native row encoding does not accept this pixel format");
-		if (image.height != 0 && image.stride > std::numeric_limits<std::size_t>::max() / image.height)
+		if (!image.valid()) return failed("invalid image rows");
+		if (static_cast<std::size_t>(image.stride) >
+		    std::numeric_limits<std::size_t>::max() / static_cast<std::size_t>(image.height))
 			return failed("image rows are too large");
 		if (format == image_format::bmp) return encode_bmp_image(image, info, options);
 		if (format == image_format::jpeg)
@@ -1578,15 +1603,25 @@ namespace libfiles
 				auto row_metadata = metadata;
 				std::vector<std::uint8_t> normalized_exif, normalized_xmp;
 				normalize_orientation_metadata(row_metadata, options.reset_orientation_metadata, normalized_exif,
-				                               normalized_xmp, image.width, image.height);
+				                               normalized_xmp, static_cast<std::uint32_t>(image.width),
+				                               static_cast<std::uint32_t>(image.height));
 				row_metadata.pixels_per_meter_x = info.has_resolution ? info.pixels_per_meter_x
 				                                                      : options.pixels_per_meter_x;
 				row_metadata.pixels_per_meter_y = info.has_resolution ? info.pixels_per_meter_y
 				                                                      : options.pixels_per_meter_y;
-				const auto result = encode_png(image, 1, row_metadata);
+				// A native document's orientation is its EXIF's, written as it is given.
+				auto upright = image;
+				upright.orientation = 1;
+				const auto result = encode_png(upright, row_metadata);
 				document_encode_result encoded_result;
-				encoded_result.data = result.data;
-				encoded_result.warnings = result.notes;
+				if (!result)
+				{
+					encoded_result.unsupported = result.error() == error::unsupported;
+					encoded_result.error = result.message();
+					return encoded_result;
+				}
+				encoded_result.data = result->data;
+				encoded_result.warnings = result->notes;
 				if (!row_metadata.iptc.empty() || !row_metadata.photoshop.empty())
 					encoded_result.warnings.emplace_back("PNG row encoding does not carry IPTC or Photoshop resources");
 				encoded_result.success = !encoded_result.data.empty();
@@ -1596,7 +1631,9 @@ namespace libfiles
 					encoded_result.data.clear();
 					fail_cancelled(encoded_result);
 				}
-				else progress(options, image.height, image.height);
+				else
+					progress(options, static_cast<std::uint32_t>(image.height),
+					         static_cast<std::uint32_t>(image.height));
 				return encoded_result;
 			}
 			catch (const std::bad_alloc&)
@@ -1637,11 +1674,14 @@ namespace libfiles
 #endif
 		}
 		if (format == image_format::gif) return unsupported("GIF row encoding requires an indexed document frame");
+		if (image.format != pixel_format::bgrx8 && image.format != pixel_format::bgra8)
+			return unsupported("native row encoding accepts BGRX8 or BGRA8 for this format");
 
+		const auto rows = rows_of(image);
 		decoded_document document;
 		document.info = info;
-		document.info.width = image.width;
-		document.info.height = image.height;
+		document.info.width = rows.width;
+		document.info.height = rows.height;
 		document.info.storage = image.format == pixel_format::bgra8 ? document_storage::bgra32
 		                                                            : document_storage::bgrx32;
 		document.info.bits_per_pixel = 32;
@@ -1651,12 +1691,12 @@ namespace libfiles
 		document.info.pixels_per_meter_x = info.has_resolution ? info.pixels_per_meter_x : options.pixels_per_meter_x;
 		document.info.pixels_per_meter_y = info.has_resolution ? info.pixels_per_meter_y : options.pixels_per_meter_y;
 		decoded_frame frame;
-		frame.width = image.width;
-		frame.height = image.height;
+		frame.width = rows.width;
+		frame.height = rows.height;
 		frame.storage = document.info.storage;
-		frame.stride = image.stride;
-		const auto image_bytes = image.stride * static_cast<std::size_t>(image.height);
-		frame.pixels.assign(image.pixels, image.pixels + image_bytes);
+		frame.stride = rows.stride;
+		const auto image_bytes = rows.stride * static_cast<std::size_t>(rows.height);
+		frame.pixels.assign(rows.pixels, rows.pixels + image_bytes);
 		document.frames.push_back(std::move(frame));
 		const auto add = [&document](const document_metadata kind, const std::span<const std::uint8_t> bytes)
 		{

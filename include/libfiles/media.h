@@ -24,7 +24,7 @@
 namespace libfiles
 {
 	// The bytes detect_media_format needs to tell every format apart: a transport stream is known only
-	// by sync bytes repeating every 188 or 192 bytes.
+	// by its sync bytes, 188, 192 or 204 bytes apart, from anywhere in its first packet.
 	inline constexpr std::size_t media_detect_bytes = identify_bytes;
 
 	// Names a media container from a file's first bytes. Sixteen tell every format but MPEG-TS, which
@@ -172,6 +172,7 @@ namespace libfiles
 		std::vector<structure_row> structure;
 		// Why the scan stopped, when the file was malformed or unreadable. Then nothing but format is set.
 		std::string error;
+		libfiles::error error_code = libfiles::error::none;
 	};
 
 	// Never throws for a malformed file; error says what went wrong. A file shorter than sixteen bytes

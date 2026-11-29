@@ -117,7 +117,7 @@ namespace
 		libfiles::reader r(file);
 		auto plan = libfiles::plan_update(r, u);
 		libfiles::memory_stream live(file);
-		if (plan.patchable()) libfiles::write_in_place(live, plan);
+		if (plan.patchable()) CHECK(libfiles::write_in_place(live, plan));
 		return {live.bytes(), std::move(plan)};
 	}
 
@@ -158,7 +158,7 @@ namespace
 		CHECK(plan.patchable());
 
 		recording_stream live(original);
-		libfiles::write_in_place(live, plan);
+		CHECK(libfiles::write_in_place(live, plan));
 
 		const auto states = interrupted_states(original, live.writes);
 		CHECK(!states.empty());
@@ -245,7 +245,7 @@ TEST("an mp4 packet always follows the movie box, where FFmpeg reads it")
 	CHECK_EQ(rating_of(kept.file), 2);
 
 	// A packet another tool put before the movie box, where FFmpeg cannot see it, is moved after it.
-	const auto packet = rated(1).serialize({});
+	const auto packet = *rated(1).serialize({});
 	const auto uuid_box = box("uuid", join({bytes{0xBE, 0x7A, 0xCF, 0xCB, 0x97, 0xA9, 0x42, 0xE8, 0x9C, 0x71, 0x99,
 	                                              0x94, 0x91, 0xE3, 0xAF, 0xAC},
 	                                        bytes(packet.begin(), packet.end())}));
@@ -370,7 +370,7 @@ TEST("an mp4 update frees what an interrupted one left behind")
 	libfiles::reader r(original);
 	const auto plan = libfiles::plan_update(r, u);
 	recording_stream live(original);
-	libfiles::write_in_place(live, plan);
+	CHECK(libfiles::write_in_place(live, plan));
 
 	auto interrupted = original;
 	for (const auto& w : live.writes)

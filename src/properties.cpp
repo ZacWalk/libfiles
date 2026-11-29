@@ -15,13 +15,13 @@
 #include "libfiles/media.h"
 #include "libfiles/scan.h"
 #include "photo_internal.h"
+#include "scan_internal.h"
 
 #include <algorithm>
 #include <bit>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
-#include <exception>
 #include <format>
 #include <initializer_list>
 #include <string>
@@ -338,16 +338,9 @@ namespace libfiles
 		std::optional<std::string> localized(const xmp::meta& m, const std::string_view schema,
 		                                     const std::string_view name)
 		{
-			try
-			{
-				std::string value;
-				if (!m.get_localized_text(schema, name, "", "x-default", nullptr, &value)) return {};
-				return without_nuls(value);
-			}
-			catch (const xmp::error&)
-			{
-				return {};
-			}
+			std::string value;
+			if (!m.get_localized_text(schema, name, "", "x-default", nullptr, &value)) return {};
+			return without_nuls(value);
 		}
 
 		// An array's items that hold text, or nothing for one absent or not an array.
@@ -934,25 +927,23 @@ namespace libfiles
 		return p;
 	}
 
-	properties properties_from_xmp(const std::span<const std::uint8_t> packet)
+	namespace
 	{
-		try
+		bool parse_property_packet(xmp::meta& meta, const std::span<const std::uint8_t> packet)
 		{
-			if (packet.empty()) return {};
-
 			// A JPEG APP1 segment's signature, which ends in the NUL that ends the segment's header.
 			constexpr std::string_view signature{"http://ns.adobe.com/xap/1.0/\0", 29};
 			std::string_view text(reinterpret_cast<const char*>(packet.data()), packet.size());
 			if (text.size() > signature.size() && text.starts_with(signature)) text.remove_prefix(signature.size());
+			return meta.parse(text);
+		}
+	}
 
-			xmp::meta m;
-			m.parse(text);
-			return properties_from_xmp(m);
-		}
-		catch (const std::exception&)
-		{
-			return {};
-		}
+	properties properties_from_xmp(const std::span<const std::uint8_t> packet)
+	{
+		if (packet.empty()) return {};
+		xmp::meta meta;
+		return parse_property_packet(meta, packet) ? properties_from_xmp(meta) : properties{};
 	}
 
 	void overlay(properties& into, const properties& from)
@@ -972,61 +963,73 @@ namespace libfiles
 		settle(into);
 	}
 
-	properties read_properties(reader& r, const scan_limits& limits)
+	namespace
 	{
-		properties result;
-
-		// Each block read over what the blocks before it gave. One that cannot be read gives nothing, and costs
-		// the others nothing.
-		const auto add = [&result](const auto& read)
+		properties_result properties_failure(const error code, const std::string_view diagnostic = {})
 		{
-			try
-			{
-				overlay(result, read());
-			}
-			catch (const std::exception&)
-			{
-			}
-		};
+			return {{}, code, diagnostic.empty() ? describe(code) : std::string(diagnostic)};
+		}
 
-		try
+		void add_packet(properties_result& result, const std::span<const std::uint8_t> packet)
 		{
-			if (r.size() < 16) return result;
-
-			const auto& type = info(identify(r));
-
-			if (type.media != media_format::unknown)
+			if (packet.empty()) return;
+			xmp::meta meta;
+			if (parse_property_packet(meta, packet))
+				overlay(result.values, properties_from_xmp(meta));
+			else if (result)
 			{
-				const auto scanned = scan_media(r, scan_intent::index, limits);
-				if (!scanned.error.empty()) return result;
-
-				// A recording's own year stands against the dates its packet gives.
-				result = scanned.properties;
-				if (result.year != 0) result.mark_stated(property::year);
-				add([&] { return properties_from_xmp(scanned.xmp); });
-			}
-			else if (can_scan(type.image))
-			{
-				const auto scanned = scan(r, scan_intent::index, limits);
-				if (!scanned.error.empty()) return result;
-
-				if (scanned.tiff_metadata) add([&] { return properties_from_exif(*scanned.tiff_metadata); });
-				else if (!scanned.metadata.exif.empty())
-					add([&] { return properties_from_exif(read_exif(scanned.metadata.exif)); });
-				if (!scanned.metadata.iptc.empty())
-					add([&] { return properties_from_iptc(read_iptc(scanned.metadata.iptc)); });
-				add([&] { return properties_from_xmp(scanned.metadata.xmp); });
-
-				// A JPEG XL codestream's own orientation, where no block states one.
-				if (!result.orientation) result.orientation = scanned.orientation;
+				const auto status = meta.status();
+				result.code = status.error();
+				result.diagnostic = status.message();
 			}
 		}
-		catch (const std::exception&)
+
+		template <class Scan>
+		properties_result scan_status(const Scan& scanned)
 		{
-			// A stream that fails before the scan is done.
+			if (scanned.error_code != error::none) return properties_failure(scanned.error_code, scanned.error);
+			if (!scanned.success || !scanned.error.empty()) return properties_failure(error::malformed, scanned.error);
 			return {};
 		}
+	}
 
+	properties_result read_properties(const scan_result& scanned)
+	{
+		auto result = scan_status(scanned);
+		auto& values = result.values;
+		if (scanned.tiff_metadata) overlay(values, properties_from_exif(*scanned.tiff_metadata));
+		else if (!scanned.metadata.exif.empty())
+			overlay(values, properties_from_exif(read_exif(scanned.metadata.exif)));
+		if (!scanned.metadata.iptc.empty())
+			overlay(values, properties_from_iptc(read_iptc(scanned.metadata.iptc)));
+		add_packet(result, scanned.metadata.xmp);
+		if (!values.orientation) values.orientation = scanned.orientation;
 		return result;
+	}
+
+	properties_result read_properties(const media_scan_result& scanned)
+	{
+		auto result = scan_status(scanned);
+		result.values = scanned.properties;
+		if (result.values.year != 0) result.values.mark_stated(property::year);
+		add_packet(result, scanned.xmp);
+		return result;
+	}
+
+	properties_result read_properties(reader& r, const scan_limits& limits)
+	{
+		if (r.size() < 16) return properties_failure(error::truncated);
+		try
+		{
+			const auto& type = info(detail::identify_reader(r));
+			if (type.media != media_format::unknown)
+				return read_properties(scan_media(r, scan_intent::index, limits));
+			if (can_scan(type.image)) return read_properties(scan(r, scan_intent::index, limits));
+			return properties_failure(error::unsupported);
+		}
+		catch (const read_error& e)
+		{
+			return properties_failure(e.code, e.what());
+		}
 	}
 }

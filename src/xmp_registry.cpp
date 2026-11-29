@@ -33,12 +33,12 @@ namespace libfiles::xmp::detail
 		{
 			if (name.empty() || !is_name_start_char(static_cast<unsigned char>(name[0])))
 			{
-				throw error("Bad XML name");
+				throw fault("Bad XML name");
 			}
 
 			for (const auto c : name)
 			{
-				if (!is_name_char(static_cast<unsigned char>(c))) throw error("Bad XML name");
+				if (!is_name_char(static_cast<unsigned char>(c))) throw fault("Bad XML name");
 			}
 		}
 
@@ -272,11 +272,11 @@ namespace libfiles::xmp::detail
 			for (std::size_t i = 1; i + 1 < step.size(); ++i)
 			{
 				index = index * 10 + (step[i] - '0');
-				if (index > 0x7FFFFFFF) throw error("Array index overflow");
+				if (index > 0x7FFFFFFF) throw fault("Array index overflow");
 			}
 
 			--index;
-			if (index < 0) throw error("Array index must be larger than zero");
+			if (index < 0) throw fault("Array index must be larger than zero");
 
 			if (index == static_cast<long long>(array->children.size()) && create)
 			{
@@ -294,7 +294,7 @@ namespace libfiles::xmp::detail
 			for (std::size_t i = 0; i < array->children.size(); ++i)
 			{
 				const auto* const item = array->children[i].get();
-				if (!is_struct(item->options)) throw error("Field selector must be used on array of struct");
+				if (!is_struct(item->options)) throw fault("Field selector must be used on array of struct");
 
 				for (const auto& field : item->children)
 				{
@@ -366,7 +366,7 @@ namespace libfiles::xmp::detail
 			}
 			else
 			{
-				if (!is_array(parent->options)) throw error("Indexing applied to non-array");
+				if (!is_array(parent->options)) throw fault("Indexing applied to non-array");
 
 				int index = -1;
 
@@ -473,18 +473,18 @@ namespace libfiles::xmp::detail
 
 	expanded_path expand_path(const std::string_view schema, const std::string_view path)
 	{
-		if (schema.empty()) throw error("Schema namespace URI is required");
-		if (path.empty()) throw error("Empty property name");
+		if (schema.empty()) throw fault("Schema namespace URI is required");
+		if (path.empty()) throw fault("Empty property name");
 
 		expanded_path result;
 
 		auto step_end = path.find_first_of("/[*");
 		const auto root = path.substr(0, step_end);
-		if (root.empty()) throw error("Empty initial XPath step");
-		if (root[0] == '?' || root[0] == '@') throw error("Top level name must not be a qualifier");
+		if (root.empty()) throw fault("Empty initial XPath step");
+		if (root[0] == '?' || root[0] == '@') throw fault("Top level name must not be a qualifier");
 
 		std::string schema_prefix;
-		if (!registry_prefix(schema, &schema_prefix)) throw error("Unregistered schema namespace URI");
+		if (!registry_prefix(schema, &schema_prefix)) throw fault("Unregistered schema namespace URI");
 
 		const auto colon = root.find(':');
 		verify_simple_name(root.substr(0, colon));
@@ -498,7 +498,7 @@ namespace libfiles::xmp::detail
 		else
 		{
 			verify_simple_name(root.substr(colon + 1));
-			if (root.substr(0, colon + 1) != schema_prefix) throw error("Schema namespace URI and prefix mismatch");
+			if (root.substr(0, colon + 1) != schema_prefix) throw fault("Schema namespace URI and prefix mismatch");
 			result.push_back({std::string(root), struct_field_step});
 		}
 
@@ -512,14 +512,14 @@ namespace libfiles::xmp::detail
 			if (step_begin < path.size() && path[step_begin] == '*')
 			{
 				++step_begin;
-				if (step_begin >= path.size() || path[step_begin] != '[') throw error("Missing '[' after '*'");
+				if (step_begin >= path.size() || path[step_begin] != '[') throw fault("Missing '[' after '*'");
 			}
 
 			step_end = step_begin;
 			option_bits kind;
 			std::string_view qual_name;
 
-			if (step_begin >= path.size()) throw error("Empty XPath step");
+			if (step_begin >= path.size()) throw fault("Empty XPath step");
 
 			if (path[step_begin] != '[')
 			{
@@ -537,27 +537,27 @@ namespace libfiles::xmp::detail
 				{
 					while (step_end < path.size() && path[step_end] >= '0' && path[step_end] <= '9') ++step_end;
 					if (step_end >= path.size() || path[step_end] != ']')
-						throw error("Missing ']' for integer array index");
+						throw fault("Missing ']' for integer array index");
 					kind = array_index_step;
 				}
 				else
 				{
 					while (step_end < path.size() && path[step_end] != ']' && path[step_end] != '=') ++step_end;
-					if (step_end >= path.size()) throw error("Missing ']' or '=' for array index");
+					if (step_end >= path.size()) throw fault("Missing ']' or '=' for array index");
 
 					if (path[step_end] == ']')
 					{
 						if (path.substr(step_begin, step_end - step_begin) != "[last()")
-							throw error("Invalid non-numeric array index");
+							throw fault("Invalid non-numeric array index");
 						kind = array_last_step;
 					}
 					else
 					{
 						qual_name = path.substr(step_begin + 1, step_end - step_begin - 1);
 						++step_end;
-						if (step_end >= path.size()) throw error("Invalid quote in array selector");
+						if (step_end >= path.size()) throw fault("Invalid quote in array selector");
 						const auto quote = path[step_end];
-						if (quote != '\'' && quote != '"') throw error("Invalid quote in array selector");
+						if (quote != '\'' && quote != '"') throw fault("Invalid quote in array selector");
 						++step_end;
 
 						while (step_end < path.size())
@@ -570,28 +570,28 @@ namespace libfiles::xmp::detail
 							++step_end;
 						}
 
-						if (step_end >= path.size()) throw error("No terminating quote for array selector");
+						if (step_end >= path.size()) throw fault("No terminating quote for array selector");
 						++step_end;
 						kind = field_selector_step;
 					}
 				}
 
-				if (step_end >= path.size() || path[step_end] != ']') throw error("Missing ']' for array index");
+				if (step_end >= path.size() || path[step_end] != ']') throw fault("Missing ']' for array index");
 				++step_end;
 			}
 
-			if (step_end == step_begin) throw error("Empty XPath step");
+			if (step_end == step_begin) throw fault("Empty XPath step");
 			std::string step(path.substr(step_begin, step_end - step_begin));
 
 			const auto check_qual_name = [](std::string_view name)
 			{
-				if (name.empty()) throw error("Empty qualified name");
+				if (name.empty()) throw fault("Empty qualified name");
 				const auto c = name.find(':');
-				if (c == 0 || c == std::string_view::npos) throw error("Ill-formed qualified name");
+				if (c == 0 || c == std::string_view::npos) throw fault("Ill-formed qualified name");
 				verify_simple_name(name.substr(0, c));
 				verify_simple_name(name.substr(c + 1));
 				if (!registry_uri(name.substr(0, c + 1), nullptr))
-					throw error("Unknown namespace prefix for qualified name");
+					throw fault("Unknown namespace prefix for qualified name");
 			};
 
 			if (kind == struct_field_step)
@@ -599,7 +599,7 @@ namespace libfiles::xmp::detail
 				if (step[0] == '@')
 				{
 					step[0] = '?';
-					if (step != "?xml:lang") throw error("Only xml:lang allowed with '@'");
+					if (step != "?xml:lang") throw fault("Only xml:lang allowed with '@'");
 				}
 
 				if (step[0] == '?')
@@ -615,7 +615,7 @@ namespace libfiles::xmp::detail
 				if (step[1] == '@')
 				{
 					step[1] = '?';
-					if (!step.starts_with("[?xml:lang=")) throw error("Only xml:lang allowed with '@'");
+					if (!step.starts_with("[?xml:lang=")) throw fault("Only xml:lang allowed with '@'");
 				}
 
 				if (step[1] == '?')
@@ -635,8 +635,8 @@ namespace libfiles::xmp::detail
 
 	std::string compose_array_item_path(const std::string_view schema, const std::string_view array, const int index)
 	{
-		if (index < 0) throw error("Array index out of bounds");
-		if (schema.empty()) throw error("Schema namespace URI is required");
+		if (index < 0) throw fault("Array index out of bounds");
+		if (schema.empty()) throw fault("Schema namespace URI is required");
 
 		std::string result(array);
 		result += '[';
@@ -682,9 +682,9 @@ namespace libfiles::xmp::detail
 		if (!(parent->options & (schema_node | value_is_struct)))
 		{
 			if (!(parent->options & new_implicit_node))
-				throw error("Named children only allowed for schemas and structs");
-			if (parent->options & value_is_array) throw error("Named children not allowed for arrays");
-			if (!create) throw error("Parent is new implicit node, but createNodes is false");
+				throw fault("Named children only allowed for schemas and structs");
+			if (parent->options & value_is_array) throw fault("Named children not allowed for arrays");
+			if (!create) throw fault("Parent is new implicit node, but createNodes is false");
 			parent->options |= value_is_struct;
 		}
 
@@ -734,7 +734,7 @@ namespace libfiles::xmp::detail
 
 	int lookup_lang_item(const node* array, const std::string_view lang)
 	{
-		if (!is_array(array->options)) throw error("Language item must be used on array");
+		if (!is_array(array->options)) throw fault("Language item must be used on array");
 
 		for (std::size_t i = 0; i < array->children.size(); ++i)
 		{
@@ -748,7 +748,7 @@ namespace libfiles::xmp::detail
 
 	node* find_node(node* tree, const expanded_path& path, const bool create, const option_bits leaf_options)
 	{
-		if (path.empty()) throw error("Empty XPath");
+		if (path.empty()) throw fault("Empty XPath");
 
 		node* current;
 		node* new_root = nullptr; // The topmost node created on the way down, removed if the leaf is not.
@@ -930,7 +930,7 @@ namespace libfiles::xmp::detail
 			const auto& child = array->children[item];
 			if (child->qualifiers.empty() || child->qualifiers[0]->name != "xml:lang")
 			{
-				throw error("AltText array items must have an xml:lang qualifier");
+				throw fault("AltText array items must have an xml:lang qualifier");
 			}
 
 			if (child->qualifiers[0]->value == "x-default")
@@ -973,14 +973,14 @@ namespace libfiles::xmp::detail
 		constexpr option_bits allowed = value_is_uri | value_is_struct | value_is_array | array_is_ordered |
 		                                array_is_alternate | array_is_alt_text | delete_existing;
 
-		if (options & ~allowed) throw error("Unrecognized option flags");
+		if (options & ~allowed) throw fault("Unrecognized option flags");
 		if ((options & value_is_struct) && (options & value_is_array))
 		{
-			throw error("IsStruct and IsArray options are mutually exclusive");
+			throw fault("IsStruct and IsArray options are mutually exclusive");
 		}
 		if ((options & value_is_uri) && (options & composite_mask))
-			throw error("Structs and arrays can't have \"value\" options");
-		if (has_value && (options & composite_mask)) throw error("Structs and arrays can't have string values");
+			throw fault("Structs and arrays can't have \"value\" options");
+		if (has_value && (options & composite_mask)) throw fault("Structs and arrays can't have string values");
 
 		return options;
 	}
@@ -1010,19 +1010,19 @@ namespace libfiles::xmp::detail
 			if ((c & 0xE0) == 0xC0) { count = 2; cp = c & 0x1F; }
 			else if ((c & 0xF0) == 0xE0) { count = 3; cp = c & 0x0F; }
 			else if ((c & 0xF8) == 0xF0) { count = 4; cp = c & 0x07; }
-			else throw error("Invalid UTF-8 data byte");
+			else throw fault("Invalid UTF-8 data byte");
 			// clang-format on
 
-			if (i + count > text.size()) throw error("Invalid UTF-8 data byte");
+			if (i + count > text.size()) throw fault("Invalid UTF-8 data byte");
 
 			for (auto k = 1; k < count; ++k)
 			{
 				const auto cc = static_cast<unsigned char>(text[i + k]);
-				if ((cc & 0xC0) != 0x80) throw error("Invalid UTF-8 data byte");
+				if ((cc & 0xC0) != 0x80) throw fault("Invalid UTF-8 data byte");
 				cp = (cp << 6) | (cc & 0x3F);
 			}
 
-			if (cp == 0xFFFE || cp == 0xFFFF) throw error("U+FFFE and U+FFFF are not allowed in XML");
+			if (cp == 0xFFFE || cp == 0xFFFF) throw fault("U+FFFE and U+FFFF are not allowed in XML");
 
 			result.append(text.substr(i, static_cast<std::size_t>(count)));
 			i += static_cast<std::size_t>(count);
@@ -1037,11 +1037,19 @@ namespace libfiles::xmp
 {
 	std::string register_namespace(const std::string_view uri, const std::string_view suggested_prefix)
 	{
-		if (uri.empty()) throw error("Empty namespace URI");
+		if (uri.empty()) return {};
 
 		auto prefix = suggested_prefix;
 		if (!prefix.empty() && prefix.back() == ':') prefix.remove_suffix(1);
-		detail::verify_simple_name(prefix);
+
+		try
+		{
+			detail::verify_simple_name(prefix);
+		}
+		catch (const detail::fault&)
+		{
+			return {};
+		}
 
 		auto& table = detail::namespaces();
 		std::unique_lock lock(table.lock);

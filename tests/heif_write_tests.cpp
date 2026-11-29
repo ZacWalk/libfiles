@@ -64,7 +64,7 @@ namespace
 		auto plan = libfiles::plan_update(r, u);
 
 		libfiles::memory_stream out;
-		if (plan.ok()) libfiles::write_updated(r, plan, out);
+		if (plan.ok()) CHECK(libfiles::write_updated(r, plan, out));
 		return {out.bytes(), std::move(plan)};
 	}
 
@@ -232,7 +232,7 @@ namespace
 		libfiles::xmp::serialize_options options;
 		options.use_compact_format = true;
 		options.padding = 2048;
-		return meta.serialize(options);
+		return *meta.serialize(options);
 	}
 }
 
@@ -907,9 +907,14 @@ TEST("a heif's gain map turns with its picture, and the tone map item that appli
 	metadata.gain_max.fill(2.0);
 
 	libfiles::avif_options options;
-	options.gain_map = libfiles::gain_map_image{{map.data(), 64, 16, 8}, metadata};
-	const auto avif = libfiles::encode_avif({pixels.data(), std::size_t{4} * width, width, height}, 1, {}, options);
-	CHECK(!avif.data.empty());
+	options.gain_map = libfiles::gain_map_image{test_build::view_of(map.data(), 64, 16, 8,
+	                                                                libfiles::pixel_format::bgrx8),
+	                                            metadata};
+	const auto encoded = libfiles::encode_avif(test_build::view_of(pixels.data(), std::size_t{4} * width, width, height,
+	                                                               libfiles::pixel_format::bgrx8),
+	                                           {}, options);
+	CHECK(encoded);
+	const auto& avif = *encoded;
 
 	libfiles::metadata_update u;
 	u.legacy.orientation = 6;

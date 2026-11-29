@@ -38,7 +38,7 @@ namespace
 		auto plan = libfiles::plan_update(r, {&meta});
 
 		libfiles::memory_stream out;
-		if (plan.ok()) libfiles::write_updated(r, plan, out);
+		if (plan.ok()) CHECK(libfiles::write_updated(r, plan, out));
 		return {out.bytes(), std::move(plan)};
 	}
 
@@ -140,7 +140,7 @@ TEST("a png packet that still fits is patched in place")
 	CHECK_EQ(plan.result_size(), first.file.size());
 
 	libfiles::memory_stream file(first.file);
-	libfiles::write_in_place(file, plan);
+	CHECK(libfiles::write_in_place(file, plan));
 	CHECK_EQ(file.bytes().size(), first.file.size());
 	CHECK_EQ(rating_of(file.bytes()), 5);
 }
@@ -185,7 +185,7 @@ TEST("a gif gains an XMP extension before its trailer, then is patched in place"
 	CHECK(plan.in_place());
 
 	libfiles::memory_stream file(first.file);
-	libfiles::write_in_place(file, plan);
+	CHECK(libfiles::write_in_place(file, plan));
 	CHECK_EQ(rating_of(file.bytes()), 1);
 }
 
@@ -265,18 +265,45 @@ TEST("a plan is applied only to the file it was made for")
 	const auto plan = libfiles::plan_update(r, {&meta});
 
 	libfiles::memory_stream shorter(bytes(first.file.begin(), first.file.end() - 1));
-	CHECK_THROWS(libfiles::write_in_place(shorter, plan));
+	CHECK(libfiles::write_in_place(shorter, plan).error() == libfiles::error::changed);
 
 	const auto grow = update(make_png(), rated(1));
 	libfiles::memory_stream target(make_png());
-	CHECK_THROWS(libfiles::write_in_place(target, grow.plan));
+	CHECK(libfiles::write_in_place(target, grow.plan).error() == libfiles::error::invalid_argument);
 
 	// A destination holding more than the result is cut to it.
 	const auto png = make_png();
 	libfiles::reader source(png);
 	libfiles::memory_stream larger(bytes(10000, 1));
-	libfiles::write_updated(source, grow.plan, larger);
+	CHECK(libfiles::write_updated(source, grow.plan, larger));
 	CHECK(larger.bytes() == grow.file);
+}
+
+TEST("a packet an edit failed on, or a parse rejected whole, is not written over the file's")
+{
+	const auto png = make_png();
+	libfiles::reader r(png);
+
+	auto edited = rated(1);
+	CHECK(!edited.set_property(libfiles::xmp::ns::dc, "title[x]", "Quay"));
+	const auto refused = libfiles::plan_update(r, {&edited});
+	CHECK(!refused.ok());
+	CHECK(refused.error.starts_with("the XMP packet cannot be written: "));
+
+	libfiles::xmp::meta rejected;
+	CHECK(!rejected.parse(
+		R"(<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">)"
+		R"(<rdf:Description rdf:about="" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/">)"
+		R"(<photoshop:Caption xml:lang="fr">Quai</photoshop:Caption>)"
+		R"(</rdf:Description></rdf:RDF></x:xmpmeta>)"));
+	CHECK(!libfiles::plan_update(r, {&rejected}).ok());
+	libfiles::memory_stream out;
+	CHECK(libfiles::write_updated(r, libfiles::plan_update(r, {&rejected}), out).error() ==
+	      libfiles::error::invalid_argument);
+
+	// Cleared, it is an empty packet the caller meant, and written.
+	rejected.clear();
+	CHECK(libfiles::plan_update(r, {&rejected}).ok());
 }
 
 TEST("interrupted png, gif and webp patches read whole")

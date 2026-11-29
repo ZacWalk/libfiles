@@ -60,7 +60,7 @@ namespace
 		libfiles::pixel_format format = libfiles::pixel_format::bgrx8;
 		bytes pixels;
 
-		libfiles::image_view view() const { return {pixels.data(), stride, width, height, format}; }
+		libfiles::image_view view() const { return test_build::view_of(pixels.data(), stride, width, height, format); }
 	};
 
 	picture gradient(const std::uint32_t width, const std::uint32_t height,
@@ -135,6 +135,51 @@ namespace
 		return libfiles::decode(r, sink);
 	}
 
+	// What an encoder wrote; or nothing, with why as its one note, where it refused.
+	libfiles::encoded written(libfiles::result<libfiles::encoded> result)
+	{
+		if (result) return std::move(*result);
+		return {{}, {std::string(result.message())}};
+	}
+
+	// The encoders as these tests call them, the picture shown as an EXIF orientation says.
+#ifdef LIBFILES_PNG
+	libfiles::encoded encode_png(const libfiles::image_view& image, const std::uint16_t orientation,
+	                             const libfiles::embedded_metadata& metadata)
+	{
+		return written(libfiles::encode_png(test_build::turned(image, orientation), metadata));
+	}
+#endif
+
+#ifdef LIBFILES_WEBP
+	libfiles::encoded encode_webp(const libfiles::image_view& image, const std::uint16_t orientation,
+	                              const libfiles::embedded_metadata& metadata, const libfiles::webp_options& options)
+	{
+		return written(libfiles::encode_webp(test_build::turned(image, orientation), metadata, options));
+	}
+#endif
+
+#ifdef LIBFILES_JXL
+	libfiles::encoded encode_jxl(const libfiles::image_view& image, const std::uint16_t orientation,
+	                             const libfiles::embedded_metadata& metadata, const libfiles::jxl_options& options)
+	{
+		return written(libfiles::encode_jxl(test_build::turned(image, orientation), metadata, options));
+	}
+
+	libfiles::encoded transcode_jpeg_to_jxl(const bytes& jpeg)
+	{
+		return written(libfiles::transcode_jpeg_to_jxl(jpeg));
+	}
+#endif
+
+#ifdef LIBFILES_HEIF
+	libfiles::encoded encode_avif(const libfiles::image_view& image, const std::uint16_t orientation,
+	                              const libfiles::embedded_metadata& metadata, const libfiles::avif_options& options)
+	{
+		return written(libfiles::encode_avif(test_build::turned(image, orientation), metadata, options));
+	}
+#endif
+
 #if defined(LIBFILES_JXL) || defined(LIBFILES_HEIF)
 	// A big-endian TIFF stream whose IFD0 holds an orientation and nothing else.
 	bytes tiff_with_orientation(const std::uint8_t orientation)
@@ -168,8 +213,7 @@ namespace
 
 		libfiles::image_view view() const
 		{
-			return {reinterpret_cast<const std::uint8_t*>(samples.data()), std::size_t{8} * width, width, height,
-			        format};
+			return test_build::view_of(samples.data(), std::size_t{8} * width, width, height, format);
 		}
 	};
 
@@ -368,11 +412,54 @@ namespace
 
 	using test_build::rgb_icc_profile;
 
+	// What an encoder writes of the picture, shown as an EXIF orientation says: nothing where it refuses.
+	bytes encoded_jpeg(libfiles::jpeg_encoder& encoder, const picture& p, const std::uint16_t orientation,
+	                   const libfiles::embedded_metadata& metadata, const libfiles::jpeg_options& options)
+	{
+		auto jpeg = encoder.encode(test_build::turned(p.view(), orientation), metadata, options);
+		return jpeg ? std::move(jpeg->data) : bytes{};
+	}
+
 	bytes encode_jpeg(const picture& p, const std::uint16_t orientation = 1,
 	                  const libfiles::embedded_metadata& metadata = {}, const libfiles::jpeg_options& options = {})
 	{
 		libfiles::jpeg_encoder encoder;
-		return encoder.encode(p.width, p.height, p.pixels.data(), p.stride, orientation, metadata, options);
+		return encoded_jpeg(encoder, p, orientation, metadata, options);
+	}
+
+	// One byte a pixel, a ramp across, its rows padded.
+	struct gray_picture
+	{
+		std::uint32_t width = 0;
+		std::uint32_t height = 0;
+		std::size_t stride = 0;
+		bytes pixels;
+
+		libfiles::image_view view() const
+		{
+			return test_build::view_of(pixels.data(), stride, width, height, libfiles::pixel_format::gray8);
+		}
+	};
+
+	gray_picture gray_ramp(const std::uint32_t width, const std::uint32_t height)
+	{
+		gray_picture p{width, height, std::size_t{width} + 4, {}};
+		p.pixels.assign(p.stride * height, 0x5A);
+		for (std::uint32_t y = 0; y < height; ++y)
+			for (std::uint32_t x = 0; x < width; ++x)
+				p.pixels[y * p.stride + x] = static_cast<std::uint8_t>(x * 255 / (width - 1));
+		return p;
+	}
+
+	// The largest difference between a gray picture and each colour channel of what decoded.
+	int largest_gray_difference(const gray_picture& encoded, const capture_sink& decoded)
+	{
+		auto largest = 0;
+		for (std::uint32_t y = 0; y < encoded.height; ++y)
+			for (std::uint32_t x = 0; x < encoded.width; ++x)
+				for (auto c = 0; c < 3; ++c)
+					largest = std::max(largest, std::abs(encoded.pixels[y * encoded.stride + x] - decoded.at(x, y)[c]));
+		return largest;
 	}
 }
 
@@ -382,7 +469,7 @@ TEST("Should encode BGRX rows as a JPEG that decodes to them")
 {
 	const auto p = gradient(64, 48);
 	libfiles::jpeg_encoder encoder;
-	const auto jpeg = encoder.encode(p.width, p.height, p.pixels.data(), p.stride, 1, {}, {});
+	const auto jpeg = encoded_jpeg(encoder, p, 1, {}, {});
 
 	CHECK(jpeg.size() > 100);
 	CHECK_EQ(encoder.width(), 64u);
@@ -397,6 +484,31 @@ TEST("Should encode BGRX rows as a JPEG that decodes to them")
 	CHECK_EQ(sink.told.height, 48u);
 	CHECK_EQ(sink.told.orientation, std::uint16_t{1});
 	CHECK(mean_difference(p, sink) < 3.0);
+}
+
+TEST("Should encode gray8 as a one-component JPEG, the view's orientation in its EXIF")
+{
+	const auto p = gray_ramp(32, 16);
+	auto view = p.view();
+	view.orientation = 6;
+
+	libfiles::jpeg_encoder encoder;
+	const auto jpeg = encoder.encode(view, {}, {});
+	CHECK(jpeg);
+	if (!jpeg) return;
+
+	const auto segments = jpeg_segments(jpeg->data);
+	const auto frame = std::ranges::find(segments, std::uint8_t{0xC0}, &std::pair<std::uint8_t, bytes>::first);
+	CHECK(frame != segments.end() && frame->second.size() > 5 && frame->second[5] == 1);
+
+	capture_sink sink;
+	CHECK(decode_bytes(jpeg->data, sink).success);
+	CHECK_EQ(sink.told.orientation, std::uint16_t{6});
+	CHECK(largest_gray_difference(p, sink) <= 2);
+
+	// A view of a format a JPEG is not written from.
+	view.format = libfiles::pixel_format::rgbx16;
+	CHECK(encoder.encode(view, {}, {}).error() == libfiles::error::unsupported);
 }
 
 TEST("Should write a JPEG's EXIF, Photoshop resources, XMP and ICC profile in that order")
@@ -524,24 +636,17 @@ TEST("Should refuse metadata a JPEG cannot carry, and stay usable")
 	libfiles::embedded_metadata xmp;
 	xmp.xmp = big_xmp;
 
-	auto refused = false;
-	try
-	{
-		(void)encoder.encode(p.width, p.height, p.pixels.data(), p.stride, 1, xmp, {});
-	}
-	catch (const libfiles::encode_error& e)
-	{
-		refused = std::string_view(e.what()) == "the xmp block is 70029 bytes, over the 65533 byte JPEG marker limit";
-	}
-	CHECK(refused);
+	const auto refused = encoder.encode(p.view(), xmp, {});
+	CHECK(refused.error() == libfiles::error::too_large);
+	CHECK(refused.message() == "the xmp block is 70029 bytes, over the 65533 byte JPEG marker limit");
 
 	const bytes huge_icc(255 * 65519 + 1, 1);
 	libfiles::embedded_metadata icc;
 	icc.icc = huge_icc;
-	CHECK_THROWS(encoder.encode(p.width, p.height, p.pixels.data(), p.stride, 1, icc, {}));
+	CHECK(encoder.encode(p.view(), icc, {}).error() == libfiles::error::too_large);
 
 	capture_sink sink;
-	CHECK(decode_bytes(encoder.encode(p.width, p.height, p.pixels.data(), p.stride, 1, {}, {}), sink).success);
+	CHECK(decode_bytes(encoded_jpeg(encoder, p, 1, {}, {}), sink).success);
 }
 
 TEST("Should refuse an HDR picture's signal as a JPEG, and stay usable")
@@ -551,8 +656,8 @@ TEST("Should refuse an HDR picture's signal as a JPEG, and stay usable")
 	hdr.hdr = libfiles::hdr_description{};
 
 	libfiles::jpeg_encoder encoder;
-	CHECK_THROWS(encoder.encode(p.width, p.height, p.pixels.data(), p.stride, 1, hdr, {}));
-	CHECK(!encoder.encode(p.width, p.height, p.pixels.data(), p.stride, 1, {}, {}).empty());
+	CHECK(encoder.encode(p.view(), hdr, {}).error() == libfiles::error::unsupported);
+	CHECK(!encoded_jpeg(encoder, p, 1, {}, {}).empty());
 }
 
 TEST("Should drop a Photoshop resource too large for any marker, and note it")
@@ -568,7 +673,7 @@ TEST("Should drop a Photoshop resource too large for any marker, and note it")
 
 	libfiles::jpeg_encoder encoder;
 	const auto p = gradient(16, 16);
-	const auto jpeg = encoder.encode(p.width, p.height, p.pixels.data(), p.stride, 1, metadata, {});
+	const auto jpeg = encoded_jpeg(encoder, p, 1, metadata, {});
 
 	CHECK(!encoder.notes().empty());
 	CHECK(encoder.notes().front() == "dropping oversized Photoshop resource (70012 bytes)");
@@ -685,7 +790,7 @@ TEST("Should adopt a source JPEG's quantization tables, and fall back to the qua
 	libfiles::jpeg_encoder encoder;
 	const bytes header_cut_short(source.begin(), source.begin() + 2);
 	adopting.source = header_cut_short;
-	const auto fallback = encoder.encode(p.width, p.height, p.pixels.data(), p.stride, 1, {}, adopting);
+	const auto fallback = encoded_jpeg(encoder, p, 1, {}, adopting);
 	libfiles::jpeg_options plain;
 	plain.quality = 95;
 	CHECK(tables(fallback) == tables(encode_jpeg(p, 1, {}, plain)));
@@ -705,19 +810,22 @@ TEST("Should fall back to the quality from a source libjpeg fails on, and note w
 	// Not a JPEG: libjpeg fails reading the source's header.
 	const bytes not_jpeg = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0};
 	adopting.source = not_jpeg;
-	CHECK(tables(encoder.encode(p.width, p.height, p.pixels.data(), p.stride, 1, {}, adopting)) == expected);
+	CHECK(tables(encoded_jpeg(encoder, p, 1, {}, adopting)) == expected);
 	CHECK_EQ(encoder.notes().size(), std::size_t{1});
 	CHECK(encoder.notes().front().starts_with("Not a JPEG file"));
 
 	// Lossless: libjpeg fails as the encoder takes the source's tables.
 	const auto lossless = lossless_ycbcr_jpeg(16, 16);
 	adopting.source = lossless;
-	CHECK(tables(encoder.encode(p.width, p.height, p.pixels.data(), p.stride, 1, {}, adopting)) == expected);
+	CHECK(tables(encoded_jpeg(encoder, p, 1, {}, adopting)) == expected);
 	CHECK_EQ(encoder.notes().size(), std::size_t{1});
 
 	// The encoder's own errors still reach its caller, and it still encodes.
-	CHECK_THROWS(encoder.encode(0, 0, p.pixels.data(), p.stride, 1, {}, plain));
-	CHECK(tables(encoder.encode(p.width, p.height, p.pixels.data(), p.stride, 1, {}, plain)) == expected);
+	CHECK(!encoder.start(0, 0, 1, {}, plain));
+	auto nothing = p.view();
+	nothing.width = 0;
+	CHECK(encoder.encode(nothing, {}, plain).error() == libfiles::error::invalid_argument);
+	CHECK(tables(encoded_jpeg(encoder, p, 1, {}, plain)) == expected);
 }
 
 TEST("Should reuse a JPEG encoder after an image it abandoned")
@@ -725,12 +833,12 @@ TEST("Should reuse a JPEG encoder after an image it abandoned")
 	libfiles::jpeg_encoder encoder;
 	const auto p = gradient(32, 32);
 
-	// start() leaves the encoder mid-compress, as a throw out of a row or a marker write would.
-	encoder.start(p.width, p.height, 1, {}, {});
+	// start() leaves the encoder mid-compress, as an image a caller gave up on would.
+	CHECK(encoder.start(p.width, p.height, 1, {}, {}));
 	CHECK_EQ(encoder.next_row(), 0u);
 
 	capture_sink sink;
-	CHECK(decode_bytes(encoder.encode(p.width, p.height, p.pixels.data(), p.stride, 1, {}, {}), sink).success);
+	CHECK(decode_bytes(encoded_jpeg(encoder, p, 1, {}, {}), sink).success);
 }
 
 TEST("Should read a JPEG's header and the coefficients it holds")
@@ -741,6 +849,16 @@ TEST("Should read a JPEG's header and the coefficients it holds")
 	CHECK_EQ(transformer.height(), 32u);
 	// 4:2:0: 8 by 4 luma blocks and 4 by 2 of each chroma, 128 bytes a block.
 	CHECK_EQ(transformer.coefficient_bytes(), std::int64_t{(32 + 8 + 8) * 128});
+
+	// Not a JPEG, or one cut short in its header: libjpeg's reason, rather than its failure thrown.
+	const auto garbage = transformer.read_header(bytes{0x00, 0x01, 0x02, 0x03});
+	CHECK(garbage.error() == libfiles::error::codec_failed);
+	CHECK(garbage.message().starts_with("Not a JPEG file"));
+	auto cut = encode_jpeg(gradient(16, 8));
+	cut.resize(40);
+	CHECK(transformer.read_header(cut).error() == libfiles::error::truncated);
+	CHECK(transformer.read_header(encode_jpeg(gradient(16, 8))));
+	CHECK_EQ(transformer.width(), 16u);
 }
 
 TEST("Should turn a JPEG losslessly, its EXIF brought up to date")
@@ -800,7 +918,7 @@ TEST("Should refuse a turn that would not be lossless, or is over the budget")
 	CHECK(!transformer.turn(source, encoder, 3, std::uint64_t{1} << 30).data.empty());
 	capture_sink sink;
 	const auto p = gradient(16, 16);
-	CHECK(decode_bytes(encoder.encode(p.width, p.height, p.pixels.data(), p.stride, 1, {}, {}), sink).success);
+	CHECK(decode_bytes(encoded_jpeg(encoder, p, 1, {}, {}), sink).success);
 }
 
 TEST("Should leave a JPEG unturned for orientation 1 and anything past 8")
@@ -818,7 +936,7 @@ TEST("Should leave a JPEG unturned for orientation 1 and anything past 8")
 	}
 }
 
-TEST("Should leave a JPEG cut short unturned, and throw for one that is not a JPEG")
+TEST("Should leave a JPEG cut short unturned, and say one that is not a JPEG is invalid")
 {
 	auto source = encode_jpeg(gradient(64, 32));
 	source.resize(source.size() / 2);
@@ -831,8 +949,21 @@ TEST("Should leave a JPEG cut short unturned, and throw for one that is not a JP
 	CHECK(cut.data.empty());
 	CHECK(!cut.over_budget);
 
+	// Cut inside its entropy data, its coefficients end early: a file cut short, not one libjpeg cannot read.
+	auto inside = encode_jpeg(gradient(256, 256));
+	inside.resize(inside.size() * 3 / 4);
+	const auto partial = transformer.turn(inside, encoder, 6, std::uint64_t{1} << 30);
+	CHECK(partial.data.empty());
+	CHECK(partial.invalid && partial.truncated);
+
 	const bytes garbage = {0x00, 0x01, 0x02, 0x03};
-	CHECK_THROWS(transformer.turn(garbage, encoder, 6, std::uint64_t{1} << 30));
+	const auto refused = transformer.turn(garbage, encoder, 6, std::uint64_t{1} << 30);
+	CHECK(refused.data.empty());
+	CHECK(refused.invalid && !refused.truncated);
+	CHECK(refused.error.starts_with("Not a JPEG file"));
+
+	// The codecs are left ready for the next.
+	CHECK(!transformer.turn(encode_jpeg(gradient(64, 32)), encoder, 6, std::uint64_t{1} << 30).data.empty());
 }
 
 #endif
@@ -844,7 +975,7 @@ TEST("Should encode BGRX as an RGB PNG and BGRA as an RGBA one, losslessly")
 	for (const auto format : {libfiles::pixel_format::bgrx8, libfiles::pixel_format::bgra8})
 	{
 		const auto p = gradient(20, 10, format);
-		const auto png = libfiles::encode_png(p.view(), 1, {});
+		const auto png = encode_png(p.view(), 1, {});
 		const auto chunks = png_chunks(png.data);
 
 		CHECK(!chunks.empty());
@@ -871,7 +1002,7 @@ TEST("Should encode sixteen bits a channel as a 16-bit PNG, losslessly")
 	for (const auto format : {libfiles::pixel_format::rgbx16, libfiles::pixel_format::rgba16})
 	{
 		const auto p = wide_gradient(20, 10, format);
-		const auto png = libfiles::encode_png(p.view(), 1, {});
+		const auto png = encode_png(p.view(), 1, {});
 		const auto chunks = png_chunks(png.data);
 
 		CHECK(!chunks.empty());
@@ -886,6 +1017,20 @@ TEST("Should encode sixteen bits a channel as a 16-bit PNG, losslessly")
 	}
 }
 
+TEST("Should encode gray8 as a grayscale PNG, losslessly")
+{
+	const auto p = gray_ramp(20, 10);
+	const auto png = encode_png(p.view(), 1, {});
+	const auto chunks = png_chunks(png.data);
+
+	CHECK(!chunks.empty() && chunks.front().first == "IHDR");
+	CHECK(!chunks.empty() && chunks.front().second[8] == 8 && chunks.front().second[9] == 0);
+
+	capture_sink sink;
+	CHECK(decode_bytes(png.data, sink).success);
+	CHECK_EQ(largest_gray_difference(p, sink), 0);
+}
+
 TEST("Should embed a PNG's ICC profile, XMP and EXIF")
 {
 	const auto icc = rgb_icc_profile();
@@ -898,7 +1043,7 @@ TEST("Should embed a PNG's ICC profile, XMP and EXIF")
 	metadata.exif = exif;
 
 	std::vector<std::string> types;
-	for (const auto& [type, data] : png_chunks(libfiles::encode_png(gradient(8, 8).view(), 1, metadata).data))
+	for (const auto& [type, data] : png_chunks(encode_png(gradient(8, 8).view(), 1, metadata).data))
 	{
 		types.push_back(type);
 		if (type == "eXIf") CHECK(data == bytes(exif.begin() + 6, exif.end()));
@@ -914,11 +1059,11 @@ TEST("Should embed a PNG's ICC profile, XMP and EXIF")
 TEST("Should write a PNG's orientation as an eXIf, and none for orientation 1")
 {
 	capture_sink turned;
-	CHECK(decode_bytes(libfiles::encode_png(gradient(8, 8).view(), 8, {}).data, turned).success);
+	CHECK(decode_bytes(encode_png(gradient(8, 8).view(), 8, {}).data, turned).success);
 	CHECK_EQ(turned.told.orientation, std::uint16_t{8});
 
 	auto exif_chunks = 0;
-	for (const auto& [type, data] : png_chunks(libfiles::encode_png(gradient(8, 8).view(), 1, {}).data))
+	for (const auto& [type, data] : png_chunks(encode_png(gradient(8, 8).view(), 1, {}).data))
 		exif_chunks += type == "eXIf";
 	CHECK_EQ(exif_chunks, 0);
 }
@@ -930,7 +1075,7 @@ TEST("Should write an HDR picture's cICP, cLLI and mDCV in a PNG in place of its
 	libfiles::embedded_metadata metadata;
 	metadata.icc = icc;
 	metadata.hdr = hlg_p3();
-	const auto png = libfiles::encode_png(wide.view(), 1, metadata).data;
+	const auto png = encode_png(wide.view(), 1, metadata).data;
 
 	std::string types;
 	bytes cicp;
@@ -972,7 +1117,7 @@ TEST("Should encode a WebP losslessly, alpha and all")
 	const auto p = gradient(24, 12, libfiles::pixel_format::bgra8);
 	libfiles::webp_options options;
 	options.lossless = true;
-	const auto webp = libfiles::encode_webp(p.view(), 1, {}, options);
+	const auto webp = encode_webp(p.view(), 1, {}, options);
 
 	CHECK(!webp.data.empty());
 	CHECK(webp.notes.empty());
@@ -992,7 +1137,7 @@ TEST("Should keep the colour under a WebP's transparent pixels when asked to, at
 	options.exact = true;
 	options.method = 4;
 	options.quality = 100;
-	const auto webp = libfiles::encode_webp(p.view(), 1, {}, options);
+	const auto webp = encode_webp(p.view(), 1, {}, options);
 	CHECK(!webp.data.empty());
 
 	capture_sink sink;
@@ -1011,7 +1156,7 @@ TEST("Should encode a WebP lossily from packed pixels and from even NV12")
 	options.quality = 90;
 
 	capture_sink from_packed;
-	CHECK(decode_bytes(libfiles::encode_webp(packed.view(), 1, {}, options).data, from_packed).success);
+	CHECK(decode_bytes(encode_webp(packed.view(), 1, {}, options).data, from_packed).success);
 	CHECK(largest_difference(packed, from_packed) < 40);
 
 	// Mid-grey chroma: a ramp of greys, whatever the range.
@@ -1022,7 +1167,7 @@ TEST("Should encode a WebP lossily from packed pixels and from even NV12")
 		view.limited_range = limited;
 
 		capture_sink sink;
-		CHECK(decode_bytes(libfiles::encode_webp(view, 1, {}, options).data, sink).success);
+		CHECK(decode_bytes(encode_webp(view, 1, {}, options).data, sink).success);
 		CHECK_EQ(sink.told.width, 32u);
 
 		const auto* const left = sink.at(0, 8);
@@ -1032,11 +1177,11 @@ TEST("Should encode a WebP lossily from packed pixels and from even NV12")
 	}
 
 	auto odd = nv12(31, 16, 128, 128);
-	CHECK(libfiles::encode_webp(odd.view(), 1, {}, options).data.empty());
+	CHECK(encode_webp(odd.view(), 1, {}, options).data.empty());
 
 	options.lossless = true;
 	auto even = nv12(32, 16, 128, 128);
-	CHECK(libfiles::encode_webp(even.view(), 1, {}, options).data.empty());
+	CHECK(encode_webp(even.view(), 1, {}, options).data.empty());
 }
 
 TEST("Should mux a WebP's ICC profile, EXIF and XMP")
@@ -1049,7 +1194,7 @@ TEST("Should mux a WebP's ICC profile, EXIF and XMP")
 	metadata.xmp = xmp;
 	metadata.exif = exif;
 
-	const auto chunks = webp_chunks(libfiles::encode_webp(gradient(16, 16).view(), 1, metadata, {}).data);
+	const auto chunks = webp_chunks(encode_webp(gradient(16, 16).view(), 1, metadata, {}).data);
 	CHECK(chunks.size() >= 4);
 	CHECK(chunks.front() == "VP8X");
 	CHECK(std::find(chunks.begin(), chunks.end(), "ICCP") != chunks.end());
@@ -1057,7 +1202,7 @@ TEST("Should mux a WebP's ICC profile, EXIF and XMP")
 	CHECK(std::find(chunks.begin(), chunks.end(), "XMP ") != chunks.end());
 
 	capture_sink turned;
-	CHECK(decode_bytes(libfiles::encode_webp(gradient(16, 16).view(), 3, {}, {}).data, turned).success);
+	CHECK(decode_bytes(encode_webp(gradient(16, 16).view(), 3, {}, {}).data, turned).success);
 	CHECK_EQ(turned.told.orientation, std::uint16_t{3});
 }
 
@@ -1068,19 +1213,19 @@ TEST("Should fail a WebP whose metadata chunk will not go in")
 	metadata.xmp = xmp;
 
 	libfiles::test_hooks::fail_next_webp_chunk("XMP ");
-	const auto failed = libfiles::encode_webp(gradient(16, 16).view(), 1, metadata, {});
+	const auto failed = encode_webp(gradient(16, 16).view(), 1, metadata, {});
 	CHECK(failed.data.empty());
 	CHECK(!failed.notes.empty());
 
 	// Once, then cleared.
-	CHECK(!libfiles::encode_webp(gradient(16, 16).view(), 1, metadata, {}).data.empty());
+	CHECK(!encode_webp(gradient(16, 16).view(), 1, metadata, {}).data.empty());
 }
 
 TEST("Should refuse an HDR picture's signal as a WebP")
 {
 	libfiles::embedded_metadata hdr;
 	hdr.hdr = libfiles::hdr_description{};
-	const auto refused = libfiles::encode_webp(gradient(8, 8).view(), 1, hdr, {});
+	const auto refused = encode_webp(gradient(8, 8).view(), 1, hdr, {});
 	CHECK(refused.data.empty() && !refused.notes.empty());
 }
 
@@ -1090,7 +1235,7 @@ TEST("Should refuse a WebP of a pixel format it does not encode")
 	p.format = libfiles::pixel_format::bgra8;
 	auto view = p.view();
 	view.format = static_cast<libfiles::pixel_format>(0x7F);
-	CHECK(libfiles::encode_webp(view, 1, {}, {}).data.empty());
+	CHECK(encode_webp(view, 1, {}, {}).data.empty());
 }
 
 #endif
@@ -1102,7 +1247,7 @@ namespace
 	// The profile libjxl itself describes sRGB with, read from a JPEG XL encoded without one.
 	bytes srgb_icc_from_libjxl()
 	{
-		const auto plain = libfiles::encode_jxl(gradient(8, 8).view(), 1, {}, {}).data;
+		const auto plain = encode_jxl(gradient(8, 8).view(), 1, {}, {}).data;
 		bytes icc;
 		auto* const decoder = JxlDecoderCreate(nullptr);
 
@@ -1134,7 +1279,7 @@ TEST("Should encode a JPEG XL losslessly, alpha and all")
 	const auto p = gradient(24, 12, libfiles::pixel_format::bgra8);
 	libfiles::jxl_options options;
 	options.lossless = true;
-	const auto jxl = libfiles::encode_jxl(p.view(), 1, {}, options);
+	const auto jxl = encode_jxl(p.view(), 1, {}, options);
 
 	CHECK(!jxl.data.empty());
 	CHECK(jxl.notes.empty());
@@ -1158,7 +1303,7 @@ TEST("Should encode a JPEG XL of a single pixel, and of an odd size, row padding
 		const auto p = gradient(width, height, libfiles::pixel_format::bgra8);
 		libfiles::jxl_options options;
 		options.lossless = true;
-		const auto jxl = libfiles::encode_jxl(p.view(), 1, {}, options);
+		const auto jxl = encode_jxl(p.view(), 1, {}, options);
 		CHECK(!jxl.data.empty());
 
 		capture_sink sink;
@@ -1177,8 +1322,8 @@ TEST("Should encode a JPEG XL lossily, red and blue where they were, smaller at 
 	libfiles::jxl_options coarse_options;
 	coarse_options.quality = 30;
 
-	const auto fine = libfiles::encode_jxl(p.view(), 1, {}, fine_options);
-	const auto coarse = libfiles::encode_jxl(p.view(), 1, {}, coarse_options);
+	const auto fine = encode_jxl(p.view(), 1, {}, fine_options);
+	const auto coarse = encode_jxl(p.view(), 1, {}, coarse_options);
 	CHECK(fine.notes.empty());
 
 	capture_sink sink;
@@ -1193,7 +1338,7 @@ TEST("Should encode a JPEG XL lossily, red and blue where they were, smaller at 
 	// it for an image whose profile is not kept.
 	libfiles::jxl_options top;
 	top.quality = 100;
-	CHECK(!libfiles::encode_jxl(p.view(), 1, {}, top).data.empty());
+	CHECK(!encode_jxl(p.view(), 1, {}, top).data.empty());
 }
 
 TEST("Should box a JPEG XL's EXIF and XMP, the EXIF turned as the codestream is")
@@ -1204,7 +1349,7 @@ TEST("Should box a JPEG XL's EXIF and XMP, the EXIF turned as the codestream is"
 	metadata.exif = tiff;
 	metadata.xmp = xmp;
 
-	const auto jxl = libfiles::encode_jxl(gradient(16, 16).view(), 6, metadata, {});
+	const auto jxl = encode_jxl(gradient(16, 16).view(), 6, metadata, {});
 	CHECK(!jxl.data.empty());
 	CHECK(starts_with(jxl.data, std::string_view("\0\0\0\x0CJXL \r\n\x87\n", 12)));
 
@@ -1222,11 +1367,11 @@ TEST("Should box a JPEG XL's EXIF and XMP, the EXIF turned as the codestream is"
 	bytes signed_exif = {'E', 'x', 'i', 'f', 0, 0};
 	signed_exif.insert(signed_exif.end(), tiff.begin(), tiff.end());
 	metadata.exif = signed_exif;
-	CHECK(scan_bytes(libfiles::encode_jxl(gradient(16, 16).view(), 3, metadata, {}).data).metadata.exif ==
+	CHECK(scan_bytes(encode_jxl(gradient(16, 16).view(), 3, metadata, {}).data).metadata.exif ==
 	      tiff_with_orientation(3));
 
 	// Nothing to box: a bare codestream.
-	const auto bare = libfiles::encode_jxl(gradient(16, 16).view(), 1, {}, {}).data;
+	const auto bare = encode_jxl(gradient(16, 16).view(), 1, {}, {}).data;
 	CHECK(bare.size() > 2 && bare[0] == 0xFF && bare[1] == 0x0A);
 }
 
@@ -1242,7 +1387,7 @@ TEST("Should keep a JPEG XL's ICC profile, and write sRGB in place of one libjxl
 		libfiles::embedded_metadata metadata;
 		metadata.icc = srgb;
 
-		const auto kept = libfiles::encode_jxl(gradient(16, 16).view(), 1, metadata, options);
+		const auto kept = encode_jxl(gradient(16, 16).view(), 1, metadata, options);
 		CHECK(!kept.data.empty());
 		CHECK(kept.notes.empty());
 
@@ -1253,7 +1398,7 @@ TEST("Should keep a JPEG XL's ICC profile, and write sRGB in place of one libjxl
 			if (cmyk.size() >= 20) std::memcpy(cmyk.data() + 16, "CMYK", 4);
 			metadata.icc = cmyk;
 
-			const auto written = libfiles::encode_jxl(gradient(16, 16).view(), 1, metadata, options);
+			const auto written = encode_jxl(gradient(16, 16).view(), 1, metadata, options);
 			CHECK(!written.data.empty());
 			CHECK(!written.notes.empty());
 
@@ -1266,14 +1411,14 @@ TEST("Should keep a JPEG XL's ICC profile, and write sRGB in place of one libjxl
 TEST("Should refuse a JPEG XL of a pixel format it does not encode, or of no pixels")
 {
 	const auto planes = nv12(16, 16, 128, 128);
-	const auto refused = libfiles::encode_jxl(planes.view(), 1, {}, {});
+	const auto refused = encode_jxl(planes.view(), 1, {}, {});
 	CHECK(refused.data.empty());
 	CHECK(!refused.notes.empty());
 
 	auto empty = gradient(8, 8);
 	auto view = empty.view();
 	view.width = 0;
-	CHECK(libfiles::encode_jxl(view, 1, {}, {}).data.empty());
+	CHECK(encode_jxl(view, 1, {}, {}).data.empty());
 }
 
 TEST("Should encode sixteen bits a channel as a 16-bit JPEG XL, losslessly")
@@ -1284,7 +1429,7 @@ TEST("Should encode sixteen bits a channel as a 16-bit JPEG XL, losslessly")
 	for (const auto format : {libfiles::pixel_format::rgbx16, libfiles::pixel_format::rgba16})
 	{
 		const auto p = wide_gradient(20, 10, format);
-		const auto written = libfiles::encode_jxl(p.view(), 1, {}, lossless);
+		const auto written = encode_jxl(p.view(), 1, {}, lossless);
 		CHECK(!written.data.empty());
 
 		wide_sink sink;
@@ -1308,7 +1453,7 @@ TEST("Should write an HDR picture's colour encoding and peak in a JPEG XL, and r
 	libfiles::embedded_metadata metadata;
 	metadata.icc = icc;
 	metadata.hdr = pq;
-	const auto written = libfiles::encode_jxl(p.view(), 1, metadata, lossless);
+	const auto written = encode_jxl(p.view(), 1, metadata, lossless);
 	CHECK(!written.data.empty() && written.notes.empty());
 	CHECK_STR(listed(written.data, "Colour"), "BT.2020 primaries, PQ transfer (HDR)");
 	CHECK_STR(listed(written.data, "Intensity target"), "1000 nits");
@@ -1332,7 +1477,7 @@ TEST("Should write an HDR picture's colour encoding and peak in a JPEG XL, and r
 	custom.primaries = {0.69, 0.30, 0.20, 0.75, 0.14, 0.05, 0.3127, 0.3290};
 	metadata.hdr = custom;
 	wide_sink own;
-	const auto other = decode_with(libfiles::encode_jxl(p.view(), 1, metadata, lossless).data, own, keeping_hdr());
+	const auto other = decode_with(encode_jxl(p.view(), 1, metadata, lossless).data, own, keeping_hdr());
 	CHECK(other.success && other.frame.hdr && other.frame.hdr->transfer == libfiles::hdr_transfer::hlg);
 	CHECK(other.frame.hdr && other.frame.hdr->colour_primaries == 2 &&
 	      std::abs(other.frame.hdr->primaries.green_y - 0.75) < 1e-6);
@@ -1376,7 +1521,7 @@ TEST("Should repack a JPEG as a JPEG XL that gives it back byte for byte, its EX
 
 	const auto picture = gradient(64, 48);
 	const auto jpeg = encode_jpeg(picture, 6, metadata);
-	const auto repacked = libfiles::transcode_jpeg_to_jxl(jpeg);
+	const auto repacked = transcode_jpeg_to_jxl(jpeg);
 	CHECK(!repacked.data.empty());
 	CHECK(repacked.notes.empty());
 	CHECK(libfiles::reconstruct_jpeg(repacked.data) == jpeg);
@@ -1412,16 +1557,16 @@ TEST("Should repack nothing libjxl cannot keep, and give back no JPEG from a JPE
 
 	for (const auto& refused : {bytes{1, 2, 3}, cut})
 	{
-		const auto repacked = libfiles::transcode_jpeg_to_jxl(refused);
+		const auto repacked = transcode_jpeg_to_jxl(refused);
 		CHECK(repacked.data.empty());
 		CHECK(!repacked.notes.empty());
 	}
 
-	const auto repacked = libfiles::transcode_jpeg_to_jxl(jpeg).data;
+	const auto repacked = transcode_jpeg_to_jxl(jpeg).data;
 	CHECK(!repacked.empty());
 	const bytes repacked_cut(repacked.begin(), repacked.begin() + static_cast<std::ptrdiff_t>(repacked.size() / 2));
 
-	for (const auto& file : {libfiles::encode_jxl(gradient(16, 16).view(), 1, {}, {}).data, repacked_cut, jpeg})
+	for (const auto& file : {encode_jxl(gradient(16, 16).view(), 1, {}, {}).data, repacked_cut, jpeg})
 	{
 		CHECK(libfiles::reconstruct_jpeg(file).empty());
 	}
@@ -1435,12 +1580,12 @@ TEST("Should read whether a JPEG XL was compressed losslessly")
 	libfiles::jxl_options exact;
 	exact.lossless = true;
 
-	const auto lossless = libfiles::read_jxl_compression(libfiles::encode_jxl(picture.view(), 1, {}, exact).data);
+	const auto lossless = libfiles::read_jxl_compression(encode_jxl(picture.view(), 1, {}, exact).data);
 	CHECK(lossless.has_value() && lossless->lossless);
-	const auto lossy = libfiles::read_jxl_compression(libfiles::encode_jxl(picture.view(), 1, {}, {}).data);
+	const auto lossy = libfiles::read_jxl_compression(encode_jxl(picture.view(), 1, {}, {}).data);
 	CHECK(lossy.has_value() && !lossy->lossless);
 
-	const auto repacked = libfiles::transcode_jpeg_to_jxl(encode_jpeg(gradient(64, 48))).data;
+	const auto repacked = transcode_jpeg_to_jxl(encode_jpeg(gradient(64, 48))).data;
 	CHECK(!repacked.empty());
 	const auto from_jpeg = libfiles::read_jxl_compression(repacked);
 	CHECK(from_jpeg.has_value() && !from_jpeg->lossless);
@@ -1462,8 +1607,8 @@ TEST("Should encode an AVIF lossily, red and blue where they were, smaller at a 
 	libfiles::avif_options coarse_options;
 	coarse_options.quality = 20;
 
-	const auto fine = libfiles::encode_avif(p.view(), 1, {}, fine_options);
-	const auto coarse = libfiles::encode_avif(p.view(), 1, {}, coarse_options);
+	const auto fine = encode_avif(p.view(), 1, {}, fine_options);
+	const auto coarse = encode_avif(p.view(), 1, {}, coarse_options);
 	CHECK(fine.notes.empty());
 	CHECK(!fine.data.empty() && !coarse.data.empty());
 	CHECK(coarse.data.size() < fine.data.size());
@@ -1485,7 +1630,7 @@ TEST("Should encode an AVIF losslessly, alpha and all, and ten bits a sample fro
 	const auto p = gradient(24, 12, libfiles::pixel_format::bgra8);
 	libfiles::avif_options options;
 	options.lossless = true;
-	const auto avif = libfiles::encode_avif(p.view(), 1, {}, options);
+	const auto avif = encode_avif(p.view(), 1, {}, options);
 	CHECK(!avif.data.empty());
 	CHECK(avif.notes.empty());
 
@@ -1502,7 +1647,7 @@ TEST("Should encode an AVIF losslessly, alpha and all, and ten bits a sample fro
 
 	// Sixteen bits keep their ten most significant, which is what AVIF's main profile holds.
 	const auto wide = wide_gradient(20, 10, libfiles::pixel_format::rgbx16);
-	const auto deep = libfiles::encode_avif(wide.view(), 1, {}, options);
+	const auto deep = encode_avif(wide.view(), 1, {}, options);
 	CHECK(!deep.data.empty());
 
 	wide_sink decoded;
@@ -1528,7 +1673,7 @@ TEST("Should give an AVIF its EXIF and XMP as items, turned by its image's rotat
 	metadata.xmp = xmp;
 
 	const auto p = gradient(32, 16);
-	const auto avif = libfiles::encode_avif(p.view(), 6, metadata, {});
+	const auto avif = encode_avif(p.view(), 6, metadata, {});
 	CHECK(!avif.data.empty());
 	CHECK(avif.notes.empty());
 
@@ -1546,9 +1691,9 @@ TEST("Should give an AVIF its EXIF and XMP as items, turned by its image's rotat
 
 TEST("Should refuse to encode an AVIF from nothing, or from pixels it does not take")
 {
-	CHECK(libfiles::encode_avif({}, 1, {}, {}).data.empty());
+	CHECK(encode_avif({}, 1, {}, {}).data.empty());
 	const auto p = nv12(16, 16, 128, 128);
-	const auto refused = libfiles::encode_avif(p.view(), 1, {}, {});
+	const auto refused = encode_avif(p.view(), 1, {}, {});
 	CHECK(refused.data.empty());
 	CHECK(!refused.notes.empty());
 }
@@ -1576,7 +1721,7 @@ TEST("Should write an AVIF at twelve bits a sample, and an HDR picture's descrip
 	options.lossless = true;
 	options.bit_depth = 12;
 
-	const auto plain = libfiles::encode_avif(wide.view(), 1, {}, options);
+	const auto plain = encode_avif(wide.view(), 1, {}, options);
 	CHECK(!plain.data.empty() && plain.notes.empty());
 	CHECK_EQ(scan_bytes(plain.data).picture.bit_depth, 12);
 	wide_sink twelve;
@@ -1587,7 +1732,7 @@ TEST("Should write an AVIF at twelve bits a sample, and an HDR picture's descrip
 	libfiles::embedded_metadata metadata;
 	metadata.icc = icc;
 	metadata.hdr = hlg_p3();
-	const auto avif = libfiles::encode_avif(wide.view(), 1, metadata, options);
+	const auto avif = encode_avif(wide.view(), 1, metadata, options);
 	CHECK(!avif.data.empty() && avif.notes.empty());
 	CHECK(scan_bytes(avif.data).metadata.icc.empty());
 	// The scan says what the decode finds: the nclx names HLG.
@@ -1680,7 +1825,7 @@ TEST("Should write an AVIF's gain map as libavif does - hidden, and applied by a
 	libfiles::avif_options options;
 	options.gain_map = libfiles::gain_map_image{map.view(), two_stops()};
 
-	const auto avif = libfiles::encode_avif(p.view(), 6, {}, options);
+	const auto avif = encode_avif(p.view(), 6, {}, options);
 	CHECK(!avif.data.empty() && avif.notes.empty());
 	// The listing names it, its size as it is shown, turned with the picture.
 	CHECK_STR(listed(avif.data, "Gain map"), "ISO 21496-1, 8 x 16, up to 4 times SDR white (2.00 stops)");
@@ -1724,14 +1869,14 @@ TEST("Should write an AVIF's gain map as libavif does - hidden, and applied by a
 
 	// A picture without one says so, and allocates nothing.
 	capture_sink none;
-	const auto missing = decode_with(libfiles::encode_avif(p.view(), 1, {}, {}).data, none, options_for_map);
+	const auto missing = decode_with(encode_avif(p.view(), 1, {}, {}).data, none, options_for_map);
 	CHECK(!missing.success && !missing.error.empty() && none.memory.empty());
 
 	// An HDR picture's signal needs none, and is written without it.
 	const auto wide = wide_gradient(32, 16, libfiles::pixel_format::rgbx16);
 	libfiles::embedded_metadata hdr;
 	hdr.hdr = hlg_p3();
-	const auto signal = libfiles::encode_avif(wide.view(), 1, hdr, options);
+	const auto signal = encode_avif(wide.view(), 1, hdr, options);
 	CHECK(!signal.data.empty() && !signal.notes.empty());
 	CHECK(!heif_has_compatible_brand(signal.data.data(), static_cast<int>(signal.data.size()), "tmap"));
 	CHECK(!scan_bytes(signal.data).gain_map);

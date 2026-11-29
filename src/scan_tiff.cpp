@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // Purpose: The TIFF scanner. A TIFF file is a TIFF stream as an EXIF block is, and is read with the
-// same directory reader: IFD0 for the primary image's dimensions and XMP, and - by the rules
+// same directory reader: IFD0 for the primary image's dimensions, XMP, IPTC and ICC profile, and - by the rules
 // read_exif and summarize_exif keep - the camera, exposure, dates, orientation, thumbnail and GPS.
 
 #include "scan_internal.h"
@@ -23,6 +23,8 @@ namespace libfiles::detail
 		constexpr std::uint32_t max_tiff_xmp_bytes = 8u * 1024u * 1024u;
 		// IPTC is capped as a JPEG's or a PSD's is.
 		constexpr std::uint32_t max_tiff_iptc_bytes = 16u * 1024u * 1024u;
+		// An ICC profile is capped as a JPEG's APP2 chain can carry one.
+		constexpr std::uint32_t max_tiff_icc_bytes = 16u * 1024u * 1024u;
 
 		// What IFD0 says of its picture's samples. Unstated, a sample has one bit and YCbCr is sampled 2 by 2.
 		struct sample_tags
@@ -143,6 +145,14 @@ namespace libfiles::detail
 					{
 						const std::uint64_t at = e.size() <= 4u ? e.offset + 8u : e.field_u32();
 						if (r.contains(at, e.size())) result.metadata.iptc = r.read(at, e.size());
+					}
+					break;
+				case tag_icc_profile:
+					// The colours' profile, UNDEFINED bytes, so a viewer can show them as sRGB's and an edit keep it.
+					if (e.size() > 4u && e.size() <= max_tiff_icc_bytes)
+					{
+						const std::uint64_t at = e.field_u32();
+						if (r.contains(at, e.size())) result.metadata.icc = r.read(at, e.size());
 					}
 					break;
 				default: break;

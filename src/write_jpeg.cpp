@@ -15,6 +15,7 @@
 #include "legacy.h"
 
 #include "gain_map_internal.h"
+#include "xmp_internal.h"
 
 #include <algorithm>
 #include <optional>
@@ -68,7 +69,7 @@ namespace libfiles::detail
 			tight.use_compact_format = true;
 			tight.omit_all_formatting = true;
 			tight.read_only_packet = true;
-			const auto minimum = meta.serialize(tight).size();
+			const auto minimum = xmp::detail::toolkit::serialize(meta, tight).size();
 
 			if (minimum > max_packet) throw format_error("the XMP packet is too large for a JPEG segment");
 
@@ -77,7 +78,7 @@ namespace libfiles::detail
 			padded.omit_all_formatting = true;
 			padded.exact_packet_length = true;
 			padded.padding = static_cast<std::uint32_t>(std::min<std::uint64_t>(minimum + 2048, max_packet));
-			return meta.serialize(padded);
+			return xmp::detail::toolkit::serialize(meta, padded);
 		}
 
 		void set_resource(std::vector<photoshop_resource>& resources, const std::uint16_t id, bytes data)

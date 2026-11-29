@@ -622,15 +622,19 @@ namespace libfiles::detail
 		// and nothing planned, when one does not.
 		bool patch_in_place(reader& r, const heif::layout& l, const std::vector<item_change>& changes, write_plan& plan)
 		{
+			std::vector<std::uint64_t> places;
+			places.reserve(changes.size());
+
 			for (const auto& c : changes)
 			{
 				const auto* const loc = c.id ? l.location_of(*c.id) : nullptr;
 				const auto at = single_place(l, loc);
 				if (!at || loc->extents.front().length != c.data.size()) return false;
 				if (shares_data(l, *c.id, *at, c.data.size())) return false;
+				places.push_back(*at);
 			}
 
-			for (const auto& c : changes) push_changed(r, plan, *single_place(l, l.location_of(*c.id)), c.data);
+			for (std::size_t i = 0; i < changes.size(); ++i) push_changed(r, plan, places[i], changes[i].data);
 			return true;
 		}
 
@@ -1370,7 +1374,8 @@ namespace libfiles::detail
 			std::ranges::stable_sort(plan.replacements, {}, &replacement::offset);
 
 			memory_stream out;
-			write_updated(r, plan, out);
+			if (const auto copied = write_updated(r, plan, out); !copied)
+				throw std::runtime_error("the gain map could not be written: " + std::string(copied.message()));
 			return std::move(out.bytes());
 		}
 	}

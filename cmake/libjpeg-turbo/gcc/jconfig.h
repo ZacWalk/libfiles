@@ -73,4 +73,6 @@ typedef signed int INT32;
 #define SIMD_ARCHITECTURE X86_64
 #elif defined(__i386__)
 #define SIMD_ARCHITECTURE I386
+#elif defined(__aarch64__)
+#define SIMD_ARCHITECTURE ARM64
 #endif

@@ -156,6 +156,7 @@ namespace libfiles
 		// Why the scan stopped, when the file was malformed or unreadable. Then nothing but format
 		// is set: a scan reports a file whole or not at all.
 		std::string error;
+		libfiles::error error_code = libfiles::error::none;
 	};
 
 	// Never throws for a malformed file; error says what went wrong. A file shorter than sixteen

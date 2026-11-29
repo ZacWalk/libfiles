@@ -141,9 +141,8 @@ namespace libfiles
 			if (!profile.empty() && result.success && !result.frame.tone_mapped && !result.frame.hdr &&
 			    recorded.buffer.pixels)
 			{
-				const image_view written{recorded.buffer.pixels, recorded.buffer.stride, result.frame.width,
-				                         result.frame.height, result.frame.format};
-				result.frame.profile_mapped = map_icc_to_srgb(written, profile, recorded.buffer);
+				result.frame.profile_mapped =
+					map_icc_to_srgb(result.frame.view(recorded.buffer), profile, recorded.buffer).has_value();
 			}
 		}
 		catch (const read_error&)

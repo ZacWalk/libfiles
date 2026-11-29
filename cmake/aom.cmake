@@ -4,12 +4,20 @@
 # libfiles': libaom's CMake run with Perl, on Windows and on Linux for x86-64 and once more for generic C, with
 # -DCONFIG_AV1_DECODER=0 -DCONFIG_LIBYUV=0 -DCONFIG_WEBM_IO=0 and its docs, examples, test data, tests and tools off.
 # The two x86-64 configurations differ only in what the platform sets, which aom_config.h and aom_config.asm test.
+# cmake/aom/arm64 is the same run with -DAOM_TARGET_CPU=arm64: on Windows with MSVC 19.51's x64-to-ARM64 compiler
+# and -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=ARM64, Git for Windows' Perl named by -DPERL_EXECUTABLE;
+# and on Linux with GCC 13 for aarch64, through libaom's cmake/toolchains/arm64-linux-gcc.cmake. Their rtcd headers
+# are the same byte for byte, and their aom_config.h differs only in what the platform sets, as x86-64's does.
+# Neither compiler has the Neon-SVE bridge header libaom's SVE needs, so neither configuration builds SVE or SVE2.
 # The source lists are what that build links into its library. The fetched tree is upstream's own, unmodified.
 # heif.cmake includes this.
 #
 # On x86-64 with NASM its SIMD is built - each intrinsics file for the instruction set it is written for, which
-# libaom picks between as the processor allows, and its assembly. Elsewhere - x86, another architecture, or no
-# NASM - cmake/aom/generic builds its C alone, which encodes the same pictures more slowly.
+# libaom picks between as the processor allows, and its assembly. On ARM64 its Neon intrinsics are built, and
+# those for the CRC32, dot-product and int8 matrix multiply extensions, which libaom uses where the processor has
+# them; GCC and Clang build each of those files for its extension, as libaom's build does, and MSVC builds them as
+# they are. Elsewhere - x86, another architecture, or no NASM - cmake/aom/generic builds its C alone, which encodes
+# the same pictures more slowly.
 
 include_guard(GLOBAL)
 include("${CMAKE_CURRENT_LIST_DIR}/../.dd/dependencies.cmake")
@@ -146,8 +154,59 @@ set(_lf_aom_asm
     aom_dsp/x86/subtract_sse2.asm aom_ports/float.asm av1/encoder/x86/av1_quantize_ssse3_x86_64.asm
     av1/encoder/x86/dct_sse2.asm av1/encoder/x86/error_sse2.asm)
 
+# The ARM64 build adds aom_ports/aarch64_cpudetect.c, which reads what the processor has, and these.
+set(_lf_aom_neon
+    aom_dsp/arm/aom_convolve_copy_neon.c aom_dsp/arm/aom_convolve8_neon.c aom_dsp/arm/aom_scaled_convolve8_neon.c
+    aom_dsp/arm/avg_neon.c aom_dsp/arm/avg_pred_neon.c aom_dsp/arm/blend_a64_mask_neon.c aom_dsp/arm/blk_sse_sum_neon.c
+    aom_dsp/arm/fwd_txfm_neon.c aom_dsp/arm/hadamard_neon.c aom_dsp/arm/highbd_avg_neon.c
+    aom_dsp/arm/highbd_avg_pred_neon.c aom_dsp/arm/highbd_blend_a64_hmask_neon.c
+    aom_dsp/arm/highbd_blend_a64_mask_neon.c aom_dsp/arm/highbd_blend_a64_vmask_neon.c
+    aom_dsp/arm/highbd_convolve8_neon.c aom_dsp/arm/highbd_hadamard_neon.c aom_dsp/arm/highbd_intrapred_neon.c
+    aom_dsp/arm/highbd_loopfilter_neon.c aom_dsp/arm/highbd_masked_sad_neon.c aom_dsp/arm/highbd_obmc_sad_neon.c
+    aom_dsp/arm/highbd_obmc_variance_neon.c aom_dsp/arm/highbd_quantize_neon.c aom_dsp/arm/highbd_sad_neon.c
+    aom_dsp/arm/highbd_sadxd_neon.c aom_dsp/arm/highbd_sse_neon.c aom_dsp/arm/highbd_subpel_variance_neon.c
+    aom_dsp/arm/highbd_variance_neon.c aom_dsp/arm/intrapred_neon.c aom_dsp/arm/loopfilter_neon.c
+    aom_dsp/arm/masked_sad_neon.c aom_dsp/arm/obmc_sad_neon.c aom_dsp/arm/obmc_variance_neon.c aom_dsp/arm/sad_neon.c
+    aom_dsp/arm/sadxd_neon.c aom_dsp/arm/sse_neon.c aom_dsp/arm/subpel_variance_neon.c aom_dsp/arm/subtract_neon.c
+    aom_dsp/arm/sum_squares_neon.c aom_dsp/arm/variance_neon.c aom_dsp/flow_estimation/arm/disflow_neon.c
+    av1/common/arm/av1_convolve_horiz_rs_neon.c av1/common/arm/av1_convolve_scale_neon.c
+    av1/common/arm/av1_inv_txfm_neon.c av1/common/arm/av1_txfm_neon.c av1/common/arm/blend_a64_hmask_neon.c
+    av1/common/arm/blend_a64_vmask_neon.c av1/common/arm/cdef_block_neon.c av1/common/arm/cfl_neon.c
+    av1/common/arm/compound_convolve_neon.c av1/common/arm/convolve_neon.c
+    av1/common/arm/highbd_compound_convolve_neon.c av1/common/arm/highbd_convolve_horiz_rs_neon.c
+    av1/common/arm/highbd_convolve_neon.c av1/common/arm/highbd_convolve_scale_neon.c
+    av1/common/arm/highbd_inv_txfm_neon.c av1/common/arm/highbd_reconinter_neon.c
+    av1/common/arm/highbd_reconintra_neon.c av1/common/arm/highbd_warp_plane_neon.c
+    av1/common/arm/highbd_wiener_convolve_neon.c av1/common/arm/reconinter_neon.c av1/common/arm/reconintra_neon.c
+    av1/common/arm/resize_neon.c av1/common/arm/selfguided_neon.c av1/common/arm/warp_plane_neon.c
+    av1/common/arm/wiener_convolve_neon.c av1/encoder/arm/av1_error_neon.c av1/encoder/arm/av1_fwd_txfm2d_neon.c
+    av1/encoder/arm/av1_highbd_quantize_neon.c av1/encoder/arm/av1_k_means_neon.c av1/encoder/arm/cnn_neon.c
+    av1/encoder/arm/encodetxb_neon.c av1/encoder/arm/highbd_fwd_txfm_neon.c av1/encoder/arm/highbd_pickrst_neon.c
+    av1/encoder/arm/highbd_rdopt_neon.c av1/encoder/arm/highbd_temporal_filter_neon.c
+    av1/encoder/arm/hybrid_fwd_txfm_neon.c av1/encoder/arm/ml_neon.c av1/encoder/arm/pickrst_neon.c
+    av1/encoder/arm/quantize_neon.c av1/encoder/arm/rdopt_neon.c av1/encoder/arm/reconinter_enc_neon.c
+    av1/encoder/arm/temporal_filter_neon.c av1/encoder/arm/wedge_utils_neon.c)
+
+set(_lf_aom_arm_crc32
+    av1/encoder/arm/hash_arm_crc32.c)
+
+set(_lf_aom_neon_dotprod
+    aom_dsp/arm/aom_convolve8_neon_dotprod.c aom_dsp/arm/aom_scaled_convolve8_neon_dotprod.c
+    aom_dsp/arm/highbd_variance_neon_dotprod.c aom_dsp/arm/sad_neon_dotprod.c aom_dsp/arm/sadxd_neon_dotprod.c
+    aom_dsp/arm/sse_neon_dotprod.c aom_dsp/arm/subpel_variance_neon_dotprod.c aom_dsp/arm/sum_squares_neon_dotprod.c
+    aom_dsp/arm/variance_neon_dotprod.c av1/common/arm/av1_convolve_scale_neon_dotprod.c
+    av1/common/arm/compound_convolve_neon_dotprod.c av1/common/arm/convolve_neon_dotprod.c
+    av1/common/arm/resize_neon_dotprod.c av1/encoder/arm/temporal_filter_neon_dotprod.c)
+
+set(_lf_aom_neon_i8mm
+    aom_dsp/arm/aom_convolve8_neon_i8mm.c aom_dsp/arm/aom_scaled_convolve8_neon_i8mm.c
+    av1/common/arm/av1_convolve_scale_neon_i8mm.c av1/common/arm/compound_convolve_neon_i8mm.c
+    av1/common/arm/convolve_neon_i8mm.c av1/common/arm/reconintra_neon_i8mm.c av1/common/arm/resize_neon_i8mm.c
+    av1/common/arm/warp_plane_neon_i8mm.c)
+
 foreach(_lf_aom_list _lf_aom_sources _lf_aom_sse2 _lf_aom_sse3 _lf_aom_ssse3 _lf_aom_sse4_1 _lf_aom_sse4_2
-                     _lf_aom_avx _lf_aom_avx2 _lf_aom_asm)
+                     _lf_aom_avx _lf_aom_avx2 _lf_aom_asm _lf_aom_neon _lf_aom_arm_crc32 _lf_aom_neon_dotprod
+                     _lf_aom_neon_i8mm)
     list(TRANSFORM ${_lf_aom_list} PREPEND "${_lf_aom_src}/")
 endforeach()
 
@@ -178,6 +237,18 @@ if(_lf_aom_simd_build)
     endif()
 
     set_source_files_properties(${_lf_aom_asm} PROPERTIES COMPILE_FLAGS "-I${_lf_aom_src}/ -I${_lf_aom_cmake}/x86/")
+elseif(_lf_arm64)
+    add_library(libfiles-aom STATIC ${_lf_aom_sources} "${_lf_aom_cmake}/config/aom_config.c"
+                                    "${_lf_aom_src}/aom_ports/aarch64_cpudetect.c" ${_lf_aom_neon} ${_lf_aom_arm_crc32}
+                                    ${_lf_aom_neon_dotprod} ${_lf_aom_neon_i8mm})
+    target_include_directories(libfiles-aom PRIVATE "${_lf_aom_cmake}/arm64")
+
+    # Neon is AArch64's baseline. MSVC compiles the extensions' intrinsics as they are.
+    if(NOT MSVC)
+        set_source_files_properties(${_lf_aom_arm_crc32} PROPERTIES COMPILE_OPTIONS "-march=armv8-a+crc")
+        set_source_files_properties(${_lf_aom_neon_dotprod} PROPERTIES COMPILE_OPTIONS "-march=armv8.2-a+dotprod")
+        set_source_files_properties(${_lf_aom_neon_i8mm} PROPERTIES COMPILE_OPTIONS "-march=armv8.2-a+dotprod+i8mm")
+    endif()
 else()
     add_library(libfiles-aom STATIC ${_lf_aom_sources} "${_lf_aom_cmake}/config/aom_config.c")
     target_include_directories(libfiles-aom PRIVATE "${_lf_aom_cmake}/generic")

@@ -3,13 +3,14 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // Purpose: What an application working on an HDR photo needs beside decode() and the encoders: an HDR picture's
-// signal shown as SDR, as decode() shows it; an edit made to that SDR rendition carried into the signal; a gain map
-// made from the two; ISO 21496-1's gain map metadata read and written; and Apple's HDR gain map said in ISO 21496-1's
-// terms.
+// signal shown as SDR, as decode() shows it, and PQ's light and BT.2390's roll-off it is shown by; an edit made to
+// that SDR rendition carried into the signal; a gain map made from the two; ISO 21496-1's gain map metadata read and
+// written; and Apple's HDR gain map said in ISO 21496-1's terms.
 
 #pragma once
 
 #include "libfiles/decode.h"
+#include "libfiles/result.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -19,11 +20,20 @@
 
 namespace libfiles
 {
+	// SMPTE ST 2084's PQ: a signal, 0 to 1, as absolute light in nits, and light as the signal. With BT.2390's EETF
+	// between PQ signals - below the knee a signal passes untouched, so midtones and reference white keep their
+	// brightness; above it a Hermite spline rolls the highlights into target_peak rather than clipping them - they are
+	// what map_hdr_to_sdr shows a PQ still by, for an application that shows HDR video alike.
+	double pq_to_nits(double signal) noexcept;
+	double pq_from_nits(double nits) noexcept;
+	double bt2390_eetf(double signal, double source_peak, double target_peak) noexcept;
+
 	// HDR signal - rgbx16 or rgba16, as decode() gives it with keep_hdr - mapped to SDR as decode() maps an HDR
 	// still, into out in format: bgrx8 or bgra8, or rgbx16 or rgba16 for sixteen bits. Alpha goes where both have it,
-	// and an opaque format's fourth channel is full. False, with nothing written, for other formats.
-	bool map_hdr_to_sdr(const image_view& signal, const hdr_description& hdr, pixel_format format,
-	                    const pixel_buffer& out);
+	// and an opaque format's fourth channel is full. Nothing is written where it fails: unsupported for other formats,
+	// invalid_argument for a signal that is not valid() or memory too narrow for it.
+	result<void> map_hdr_to_sdr(const image_view& signal, const hdr_description& hdr, pixel_format format,
+	                            const pixel_buffer& out);
 
 	// An edit made to an HDR picture's SDR rendition, carried into its signal: each pixel's light scaled, channel by
 	// channel in the signal's own primaries, by how far the edit moved the rendition's light - with ISO 21496-1's
@@ -31,9 +41,10 @@ namespace libfiles
 	// scales whatever colour an edit gives the picture under it. A pixel the edit left as it was comes back as it
 	// was, and the picture keeps its light above SDR white in proportion. signal is rgbx16 or rgba16, and out takes
 	// the same, its alpha the signal's; before - what map_hdr_to_sdr gave - and after are bgrx8, bgra8, rgbx16 or
-	// rgba16, both of the signal's size. False, with nothing written, when they do not fit.
-	bool carry_sdr_edit(const image_view& signal, const hdr_description& hdr, const image_view& before,
-	                    const image_view& after, const pixel_buffer& out);
+	// rgba16, both of the signal's size. Nothing is written where it fails: unsupported for a signal of another
+	// format, invalid_argument where the views and out do not fit.
+	result<void> carry_sdr_edit(const image_view& signal, const hdr_description& hdr, const image_view& before,
+	                            const image_view& after, const pixel_buffer& out);
 
 	// ISO 21496-1's GainMapMetadata: what follows a JPEG APP2's identifier, and a HEIF tone map item's version. Each
 	// value is written as a fraction over 10^6 - a headroom or an offset over 10^7 where it fits - and the channels
@@ -57,7 +68,13 @@ namespace libfiles
 
 		image_view view() const noexcept
 		{
-			return {pixels.data(), std::size_t{4} * width, width, height, pixel_format::bgrx8, false};
+			image_view v;
+			v.pixels = pixels.data();
+			v.stride = static_cast<std::ptrdiff_t>(width) * 4;
+			v.width = static_cast<int>(width);
+			v.height = static_cast<int>(height);
+			v.format = pixel_format::bgrx8;
+			return v;
 		}
 	};
 

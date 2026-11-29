@@ -1,0 +1,26 @@
+cff-version: 1.2.0
+title: "libfiles"
+message: "If you use this software, please cite it using the metadata from this file."
+type: software
+authors:
+  - given-names: "Zac"
+    family-names: "Walker"
+    alias: "ZacWalk"
+    website: "https://github.com/ZacWalk"
+repository-code: "https://github.com/ZacWalk/libfiles"
+abstract: >-
+  libfiles is a C++20 library for reading and updating media files: fast
+  metadata scans, XMP, EXIF and IPTC, still-image decoding and encoding, camera
+  raw, and safe metadata updates to images, audio and video. It uses only the
+  standard library and the codecs it fetches, with no operating system or UI
+  dependency.
+keywords:
+  - "media files"
+  - "metadata"
+  - "EXIF"
+  - "XMP"
+  - "IPTC"
+  - "image codecs"
+  - "camera raw"
+  - "C++20"
+license: MPL-2.0

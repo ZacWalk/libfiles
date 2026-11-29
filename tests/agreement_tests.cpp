@@ -15,6 +15,7 @@
 #include "libfiles/media.h"
 #include "libfiles/scan.h"
 #include "libfiles/types.h"
+#include "libfiles/version.h"
 #include "libfiles/write.h"
 #include "media_builders.h"
 #include "media_internal.h"
@@ -67,12 +68,12 @@ namespace
 		if (plan.patchable())
 		{
 			libfiles::memory_stream live(file);
-			libfiles::write_in_place(live, plan);
+			CHECK(libfiles::write_in_place(live, plan));
 			return {live.bytes(), std::move(plan)};
 		}
 
 		libfiles::memory_stream out;
-		if (plan.ok()) libfiles::write_updated(r, plan, out);
+		if (plan.ok()) CHECK(libfiles::write_updated(r, plan, out));
 		return {out.bytes(), std::move(plan)};
 	}
 
@@ -80,7 +81,7 @@ namespace
 	{
 		libfiles::xmp::meta meta;
 		meta.set_localized_text(libfiles::xmp::ns::dc, "title", "", "x-default", title);
-		return meta.serialize();
+		return *meta.serialize();
 	}
 
 	std::string title_in(const std::string_view packet)
@@ -172,11 +173,17 @@ TEST("identify names every format by its signature")
 	check_head(builder().u8(0xFF).raw("WPC").le32(16).u8(1).u8(0x16).u8(1).u8(0).u8(0).u8(0).u8(0).u8(0).b,
 	           file_type::wpg);
 
-	// A transport stream is known only by sync bytes 188 bytes apart.
+	// A transport stream is known only by sync bytes 188 bytes apart - or 192, or 204 - from wherever in its first
+	// packet a capture begins.
 	auto ts = padded({});
 	ts[0] = ts[188] = ts[376] = 0x47;
 	CHECK(libfiles::identify(ts) == file_type::mpeg_ts);
 	CHECK(libfiles::identify(std::span(ts).first(16)) == file_type::unknown);
+	auto mid_packet = padded({});
+	for (std::size_t i = 0; i < 3; ++i) mid_packet[150 + i * 204] = 0x47;
+	CHECK(libfiles::identify(mid_packet) == file_type::unknown);
+	mid_packet[150 + 3 * 204] = 0x47;
+	CHECK(libfiles::identify(mid_packet) == file_type::mpeg_ts);
 
 	// PCX's header names its layout at byte 65, so sixteen bytes cannot tell one.
 	auto pcx = padded(builder().u8(0x0A).u8(5).u8(1).u8(8).b, 128);
@@ -298,6 +305,35 @@ TEST("the format table describes every type once")
 	CHECK(libfiles::file_type_from_extension(".exe") == file_type::unknown);
 	CHECK(libfiles::file_type_from_extension("") == file_type::unknown);
 	CHECK(libfiles::file_type_from_extension(".") == file_type::unknown);
+}
+
+TEST("supports says what the format table says, and holds what version.h says the build holds")
+{
+	using libfiles::capability;
+	using libfiles::image_format;
+
+	for (const auto& i : libfiles::file_types())
+	{
+		CHECK(libfiles::supports(i.type) == i.capabilities);
+		if (i.image != image_format::unknown) CHECK(libfiles::supports(i.image) == i.capabilities);
+	}
+
+	CHECK(libfiles::supports(image_format::unknown) == capability::none);
+	CHECK(!libfiles::supports(file_type::png, capability::none));
+
+	CHECK(libfiles::supports(image_format::heif, capability::decode) == (LIBFILES_HAS_HEIF == 1));
+	CHECK(libfiles::supports(file_type::bmp, capability::decode_document));
+
+	using libfiles::encode_format;
+	CHECK(libfiles::supports(encode_format::jpeg) == (LIBFILES_HAS_JPEG == 1));
+	CHECK(libfiles::supports(encode_format::png) == (LIBFILES_HAS_PNG == 1));
+	CHECK(libfiles::supports(encode_format::webp) == (LIBFILES_HAS_WEBP == 1));
+	CHECK(libfiles::supports(encode_format::avif) == (LIBFILES_HAS_HEIF == 1));
+	CHECK(!libfiles::supports(encode_format::heic));
+	CHECK(libfiles::supports(encode_format::jxl) == (LIBFILES_HAS_JXL == 1));
+	CHECK(libfiles::supports(encode_format::gif) == (LIBFILES_HAS_GIF == 1));
+	CHECK(libfiles::supports(encode_format::tiff) == (LIBFILES_HAS_TIFF == 1));
+	CHECK(libfiles::supports(encode_format::bmp));
 }
 
 TEST("An ID3-tagged FLAC is FLAC to every operation")

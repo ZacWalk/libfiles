@@ -582,7 +582,7 @@ TEST("Should keep a PNG's HDR signal and what its chunks say of it, for a caller
 	CHECK(shown.frame.tone_mapped && shown.frame.hdr == signal.frame.hdr);
 
 	std::vector<std::uint8_t> sdr(8, 0);
-	const libfiles::image_view view{kept.memory.data(), kept.stride, 2, 1, libfiles::pixel_format::rgbx16};
+	const auto view = test_build::view_of(kept.memory.data(), kept.stride, 2, 1, libfiles::pixel_format::rgbx16);
 	CHECK(libfiles::map_hdr_to_sdr(view, hdr, libfiles::pixel_format::bgrx8, {sdr.data(), 8}));
 	for (std::size_t x = 0; x < 2; ++x)
 		for (std::size_t c = 0; c < 3; ++c) CHECK_EQ(sdr[x * 4 + c], mapped.at(x, 0)[c]);

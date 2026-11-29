@@ -575,8 +575,7 @@ TEST("a jpeg whose profile is not srgb's comes mapped to srgb as bgrx when asked
 	// libjpeg-turbo's own decode, mapped.
 	jpeg_sink plain;
 	CHECK(decode(file, plain).success);
-	const libfiles::image_view written{plain.memory.data(), plain.stride, plain.frame.width, plain.frame.height,
-	                                   plain.frame.format};
+	const auto written = plain.frame.view({plain.memory.data(), plain.stride});
 	CHECK(libfiles::map_icc_to_srgb(written, s.icc, {plain.memory.data(), plain.stride}));
 	CHECK(plain.memory == mapped.memory);
 

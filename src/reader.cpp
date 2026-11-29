@@ -67,7 +67,7 @@ namespace libfiles
 
 		// check() has already placed the range inside the file, so a short read means the file
 		// failed or changed size under the scan.
-		if (got != length) throw read_error("the file could not be read");
+		if (got != length) throw read_error("the file could not be read", error::read_failed);
 	}
 
 	const std::uint8_t* reader::window(const std::uint64_t offset, const std::size_t length)
@@ -90,7 +90,7 @@ namespace libfiles
 		const auto end = rounded_end < wanted_end ? _size : std::min(rounded_end, _size);
 		const auto bytes = end - start;
 
-		if (bytes > std::numeric_limits<std::size_t>::max()) throw read_error("read too large to hold");
+		if (bytes > std::numeric_limits<std::size_t>::max()) throw read_error("read too large to hold", error::too_large);
 
 		std::vector<std::uint8_t> next(static_cast<std::size_t>(bytes));
 

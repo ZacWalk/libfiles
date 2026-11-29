@@ -914,6 +914,47 @@ TEST("media ts reads 192-byte M2TS packets with Blu-ray's stream types and the A
 	CHECK(near(r.duration, 32 * 1536 / 48000.0));
 }
 
+TEST("media ts reads DVB's 204-byte packets, and a capture begun partway through a packet")
+{
+	const auto plain = h264_aac_stream();
+	const auto whole = scan(plain);
+
+	bytes parity;
+	for (auto p = plain.begin(); p != plain.end(); p += 188)
+	{
+		parity.insert(parity.end(), p, p + 188);
+		parity.insert(parity.end(), 16, 0x00);
+	}
+
+	// An M2TS capture begun within an arrival time reads from the packet after.
+	ts_writer stamped;
+	stamped.m2ts = true;
+	stamped.filler(1);
+	const auto m2ts = cat(stamped.out, h264_aac_stream(true));
+
+	const bytes partial(100, 0xFF);
+	const bytes files[] = {parity, cat(partial, plain), cat(partial, h264_aac_stream(true)), cat(partial, parity),
+	                       bytes(m2ts.begin() + 2, m2ts.end())};
+
+	for (const auto& file : files)
+	{
+		const auto r = scan(file);
+		CHECK(r.success);
+		CHECK(r.format == media_format::mpeg_ts);
+		CHECK_EQ(r.streams.size(), whole.streams.size());
+		CHECK(near(r.duration, whole.duration));
+	}
+
+	const auto r = scan(cat(partial, parity), libfiles::scan_intent::inspect);
+	const auto value = [&r](const std::string_view key)
+	{
+		const auto row = std::ranges::find(r.structure, key, &libfiles::structure_row::key);
+		return row == r.structure.end() ? std::string{} : row->value;
+	};
+	CHECK_STR(value("Packets"), "204 bytes: a 188-byte packet, then 16 bytes of parity");
+	CHECK_STR(value("First packet"), "offset 100");
+}
+
 TEST("media ts reads the AVCHD date's zone only when the camera states one")
 {
 	const auto read = [](const std::uint8_t zone, const std::uint16_t maker)

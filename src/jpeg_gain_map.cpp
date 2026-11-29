@@ -12,6 +12,7 @@
 
 #include "libfiles/encode.h"
 #include "libfiles/hdr.h"
+#include "xmp_internal.h"
 
 #include <algorithm>
 #include <array>
@@ -22,6 +23,10 @@
 #include <format>
 #include <limits>
 #include <string>
+
+// The data model as the toolkit has it, throwing where meta's own calls answer: a packet that cannot be
+// signalled is left as it was.
+namespace toolkit = libfiles::xmp::detail::toolkit;
 
 namespace libfiles
 {
@@ -138,14 +143,14 @@ namespace libfiles
 			// compact with no padding. Empty when even that will not fit.
 			std::string fit_packet(const xmp::meta& meta)
 			{
-				auto packet = meta.serialize();
+				auto packet = toolkit::serialize(meta, {});
 				if (packet.size() + xmp_identifier.size() <= max_segment_payload) return packet;
 
 				xmp::serialize_options tight;
 				tight.use_compact_format = true;
 				tight.omit_all_formatting = true;
 				tight.read_only_packet = true;
-				packet = meta.serialize(tight);
+				packet = toolkit::serialize(meta, tight);
 				return packet.size() + xmp_identifier.size() <= max_segment_payload ? packet : std::string{};
 			}
 		}
@@ -332,7 +337,7 @@ namespace libfiles
 			const auto item = xmp::register_namespace(item_ns, "Item");
 			xmp::register_namespace(hdrgm_ns, "hdrgm");
 
-			if (primary.exists(hdrgm_ns, "GainMapMax")) return false;
+			if (toolkit::exists(primary, hdrgm_ns, "GainMapMax")) return false;
 
 			const auto field = [&](const int i, const std::string_view name)
 			{
@@ -341,12 +346,12 @@ namespace libfiles
 
 			std::vector<int> gain_maps;
 			auto others = 0;
-			const auto count = primary.count_array_items(container_ns, "Directory");
+			const auto count = toolkit::count_array_items(primary, container_ns, "Directory");
 
 			for (auto i = 1; i <= count; ++i)
 			{
 				std::string semantic;
-				primary.get_property(container_ns, field(i, "Semantic"), &semantic);
+				toolkit::get_property(primary, container_ns, field(i, "Semantic"), &semantic);
 				if (semantic == "GainMap") gain_maps.push_back(i);
 				else if (semantic != "Primary") ++others;
 			}
@@ -360,23 +365,24 @@ namespace libfiles
 				for (const auto i : gain_maps)
 				{
 					std::string old;
-					if (primary.get_property(container_ns, field(i, "Length"), &old) && old == length) continue;
-					primary.set_property(container_ns, field(i, "Length"), length);
+					if (toolkit::get_property(primary, container_ns, field(i, "Length"), &old) && old == length)
+						continue;
+					toolkit::set_property(primary, container_ns, field(i, "Length"), length);
 					changed = true;
 				}
 
-				if (gain_map->adobe && !primary.exists(hdrgm_ns, "Version"))
+				if (gain_map->adobe && !toolkit::exists(primary, hdrgm_ns, "Version"))
 				{
-					primary.set_property(hdrgm_ns, "Version", "1.0");
+					toolkit::set_property(primary, hdrgm_ns, "Version", "1.0");
 					changed = true;
 				}
 
 				return changed;
 			}
 
-			if (primary.exists(hdrgm_ns, "Version"))
+			if (toolkit::exists(primary, hdrgm_ns, "Version"))
 			{
-				primary.delete_property(hdrgm_ns, "Version");
+				toolkit::delete_property(primary, hdrgm_ns, "Version");
 				changed = true;
 			}
 
@@ -384,13 +390,13 @@ namespace libfiles
 			{
 				if (others == 0)
 				{
-					primary.delete_property(container_ns, "Directory");
+					toolkit::delete_property(primary, container_ns, "Directory");
 				}
 				else
 				{
 					for (auto i = gain_maps.rbegin(); i != gain_maps.rend(); ++i)
 					{
-						primary.delete_property(container_ns, std::format("Directory[{}]", *i));
+						toolkit::delete_property(primary, container_ns, std::format("Directory[{}]", *i));
 					}
 				}
 
@@ -410,7 +416,7 @@ namespace libfiles
 			try
 			{
 				xmp::meta meta;
-				meta.parse(packet);
+				toolkit::parse(meta, packet);
 				if (!signal_gain_map(meta, gain_map)) return {};
 
 				const auto updated = fit_packet(meta);
@@ -685,7 +691,8 @@ namespace libfiles
 			compact.use_compact_format = true;
 			compact.omit_all_formatting = true;
 			compact.read_only_packet = true;
-			return meta.serialize(compact);
+			auto packet = meta.serialize(compact);
+			return packet ? std::move(*packet) : std::string{};
 		}
 	}
 
@@ -748,7 +755,7 @@ namespace libfiles
 			return {};
 		}
 
-		if (packet.size() + xmp_identifier.size() > max_segment_payload) return {};
+		if (packet.empty() || packet.size() + xmp_identifier.size() > max_segment_payload) return {};
 
 		std::vector<std::uint8_t> xmp(xmp_identifier.begin(), xmp_identifier.end());
 		xmp.insert(xmp.end(), packet.begin(), packet.end());

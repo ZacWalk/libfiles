@@ -9,6 +9,9 @@
 
 #include "scan_internal.h"
 
+#include "libfiles/pixels.h"
+#include "libfiles/xmp.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -24,6 +27,35 @@
 namespace test_build
 {
 	using bytes = std::vector<std::uint8_t>;
+
+	// A view of pixels as libfiles reads them, from the unsigned sizes the tests count in.
+	inline libfiles::image_view view_of(const void* const pixels, const std::size_t stride, const std::uint32_t width,
+	                                    const std::uint32_t height, const libfiles::pixel_format format,
+	                                    const std::uint16_t orientation = 1)
+	{
+		libfiles::image_view v;
+		v.pixels = static_cast<const std::uint8_t*>(pixels);
+		v.stride = static_cast<std::ptrdiff_t>(stride);
+		v.width = static_cast<int>(width);
+		v.height = static_cast<int>(height);
+		v.format = format;
+		v.orientation = orientation;
+		return v;
+	}
+
+	// The same pixels, shown turned as an EXIF orientation says.
+	inline libfiles::image_view turned(libfiles::image_view view, const std::uint16_t orientation)
+	{
+		view.orientation = orientation;
+		return view;
+	}
+
+	// A packet serialized, or empty where it cannot be.
+	inline std::string serialized(const libfiles::xmp::meta& meta, const libfiles::xmp::serialize_options& options = {})
+	{
+		auto text = meta.serialize(options);
+		return text ? std::move(*text) : std::string{};
+	}
 
 	struct builder
 	{

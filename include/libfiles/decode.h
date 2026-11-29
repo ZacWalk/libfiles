@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include "libfiles/pixels.h"
 #include "libfiles/reader.h"
 #include "libfiles/scan.h"
 
@@ -24,47 +25,6 @@
 
 namespace libfiles
 {
-	// How a decoded image lies in memory.
-	enum class pixel_format : std::uint8_t
-	{
-		// Four bytes a pixel: blue, green, red, then a byte that carries no colour and that a reader
-		// ignores - Direct3D's B8G8R8X8 and a Windows 32-bit DIB.
-		bgrx8,
-		// Planar 4:2:0 YCbCr, BT.601: height rows of width luma samples, then height / 2 rows of
-		// width / 2 interleaved Cb, Cr pairs, all stride bytes apart, the chroma following the last luma
-		// row. Full range as JFIF defines it, unless frame_info::limited_range says otherwise. Width
-		// and height are even. Direct3D's NV12.
-		nv12,
-		// Four bytes a pixel: blue, green, red and alpha, the alpha straight rather than premultiplied -
-		// Direct3D's B8G8R8A8 as a straight-alpha texture holds it.
-		bgra8,
-		// Eight bytes a pixel: red, green, blue and a fourth channel, sixteen bits each in the machine's byte
-		// order - Direct3D's R16G16B16A16. The fourth is 65535 in rgbx16 and straight alpha in rgba16.
-		rgbx16,
-		rgba16,
-	};
-
-	// Memory for a decoded image: rows of pixels, stride bytes apart. For nv12, the chroma rows follow
-	// the luma rows at the same stride.
-	struct pixel_buffer
-	{
-		std::uint8_t* pixels = nullptr;
-		std::size_t stride = 0;
-	};
-
-	// Pixels a caller holds: height rows of width pixels, stride bytes apart, as decode() writes them - what an
-	// encoder reads, and what the HDR conversions in hdr.h read.
-	struct image_view
-	{
-		const std::uint8_t* pixels = nullptr;
-		std::size_t stride = 0;
-		std::uint32_t width = 0;
-		std::uint32_t height = 0;
-		pixel_format format = pixel_format::bgrx8;
-		// For nv12: limited-range BT.601 rather than full range.
-		bool limited_range = false;
-	};
-
 	// The transfer an HDR picture's signal is coded with: SMPTE ST 2084's perceptual quantizer, absolute light up
 	// to 10000 nits, or BT.2100's hybrid log-gamma, light relative to the display it is shown on.
 	enum class hdr_transfer : std::uint8_t
@@ -203,6 +163,10 @@ namespace libfiles
 		std::optional<hdr_description> hdr;
 		// HEIF, for decode_options::heif_gain_map: how to apply the gain map decoded. Set for allocate.
 		std::optional<gain_map_metadata> gain_map;
+
+		// The pixels a decode wrote into memory, seen whole: this frame's size, format, range and orientation - what
+		// an encoder and the colour conversions in hdr.h and icc.h read.
+		image_view view(const pixel_buffer& memory) const noexcept;
 	};
 
 	// Where a decoder puts the image. allocate is asked once, as soon as the decoder knows the size it

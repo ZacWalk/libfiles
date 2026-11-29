@@ -371,7 +371,8 @@ namespace libfiles::detail
 
 		if (table_length == 8)
 		{
-			table_length = in.be32();
+			// Two lengths: the layer information's, which is passed over, and the global layer mask's.
+			in.be32();
 			table_length = in.be32();
 		}
 
@@ -421,6 +422,7 @@ namespace libfiles::detail
 		};
 		const auto cancelled = [&]
 		{
+			// NOLINTNEXTLINE(clang-analyzer-core.CallAndMessage): a caller passes a document or else a sink
 			return document ? document->output.cancelled() : sink->cancelled();
 		};
 

@@ -840,6 +840,7 @@ namespace libfiles::detail
 				const auto d0 = static_cast<int>(id & 0xFF) - '0';
 				const auto d1 = static_cast<int>(id >> 8 & 0xFF) - '0';
 				if (d0 < 0 || d0 > 9 || d1 < 0 || d1 > 9 || id >> 16 == fourcc("00pc") >> 16) return none;
+				// NOLINTNEXTLINE(bugprone-misplaced-widening-cast): two decimal digits make at most 99
 				return static_cast<std::size_t>(d0 * 10 + d1);
 			}
 

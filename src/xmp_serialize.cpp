@@ -102,7 +102,8 @@ namespace libfiles::xmp
 
 			const auto prefix = name.substr(0, colon + 1);
 			std::string uri;
-			if (!registry_uri(prefix, &uri)) throw error("Unknown namespace prefix in serialization");
+			if (!registry_uri(prefix, &uri))
+				throw fault("Unknown namespace prefix in serialization", libfiles::error::malformed);
 			declare_one_namespace(w, prefix, uri, used, indent);
 		}
 
@@ -196,7 +197,8 @@ namespace libfiles::xmp
 
 			if (has_general_qualifiers && !as_rdf_value)
 			{
-				if (has_resource_qualifier) throw error("Can't mix rdf:resource and general qualifiers");
+				if (has_resource_qualifier)
+					throw fault("Can't mix rdf:resource and general qualifiers", libfiles::error::malformed);
 
 				w.out += " rdf:parseType=\"Resource\">";
 				w.out += w.newline;
@@ -260,7 +262,8 @@ namespace libfiles::xmp
 			{
 				for (const auto& child : n->children)
 				{
-					if (!can_be_attribute(child.get())) throw error("Can't mix rdf:resource and complex fields");
+					if (!can_be_attribute(child.get()))
+						throw fault("Can't mix rdf:resource and complex fields", libfiles::error::malformed);
 					w.out += w.newline;
 					w.indent(indent + 1);
 					w.out += ' ';
@@ -405,7 +408,7 @@ namespace libfiles::xmp
 
 					if (has_resource_qualifier && has_elem_fields)
 					{
-						throw error("Can't mix rdf:resource qualifier and element fields");
+						throw fault("Can't mix rdf:resource qualifier and element fields", libfiles::error::malformed);
 					}
 
 					if (n->children.empty())
@@ -505,7 +508,25 @@ namespace libfiles::xmp
 		}
 	}
 
-	std::string meta::serialize(const serialize_options& options) const
+	result<std::string> meta::serialize(const serialize_options& options) const
+	{
+		// What a parse rejected, or an edit could not make, is not written as though the packet were whole.
+		if (!_status) return {_status.error(), std::string(_status.message())};
+
+		try
+		{
+			return toolkit::serialize(*this, options);
+		}
+		catch (const fault& f)
+		{
+			return {f.kind(), f.what()};
+		}
+	}
+}
+
+namespace libfiles::xmp::detail::toolkit
+{
+	std::string serialize(const meta& m, const serialize_options& options)
 	{
 		std::string_view newline = options.newline;
 		std::string_view indent = options.indent;
@@ -525,7 +546,7 @@ namespace libfiles::xmp
 
 		if (options.exact_packet_length)
 		{
-			if (options.omit_packet_wrapper) throw error("Inconsistent options for exact size serialize");
+			if (options.omit_packet_wrapper) throw fault("Inconsistent options for exact size serialize");
 		}
 		else if (options.read_only_packet || options.omit_packet_wrapper)
 		{
@@ -537,7 +558,7 @@ namespace libfiles::xmp
 		}
 
 		// Serializing an alt-text array puts its x-default item first, as the toolkit does.
-		auto& tree = const_cast<node&>(*_tree);
+		auto& tree = const_cast<node&>(m.tree());
 
 		std::string rdf;
 		const writer rdf_writer{rdf, newline, indent};
@@ -579,7 +600,7 @@ namespace libfiles::xmp
 		if (options.exact_packet_length)
 		{
 			const auto minimum = result.size() + tail.size();
-			if (minimum > padding) throw error("Can't fit into specified packet size");
+			if (minimum > padding) throw fault("Can't fit into specified packet size", libfiles::error::too_large);
 			padding -= minimum;
 		}
 

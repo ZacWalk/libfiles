@@ -1,0 +1,32 @@
+// This file is part of libfiles.
+// Copyright 2026  Zac Walker
+// SPDX-License-Identifier: MPL-2.0
+
+// Purpose: The version of libfiles an application is built against, and the codecs this build of it holds.
+// Generated from CMakeLists.txt's project() and options each time the build is configured: edit those, not this.
+// supports() in identify.h says the same at run time, format by format.
+
+#pragma once
+
+#define LIBFILES_VERSION_MAJOR @PROJECT_VERSION_MAJOR@
+#define LIBFILES_VERSION_MINOR @PROJECT_VERSION_MINOR@
+#define LIBFILES_VERSION_PATCH @PROJECT_VERSION_PATCH@
+#define LIBFILES_VERSION_STRING "@PROJECT_VERSION@"
+
+// 1 where the build holds the codec, and 0 where it was built with its option off.
+// libjpeg-turbo: JPEG decoding, jpeg_encoder and jpeg_transformer.
+#cmakedefine01 LIBFILES_HAS_JPEG
+// libpng and zlib-ng: PNG decoding and encode_png.
+#cmakedefine01 LIBFILES_HAS_PNG
+// libwebp: WebP decoding and encode_webp.
+#cmakedefine01 LIBFILES_HAS_WEBP
+// libheif with libde265, dav1d and libaom: HEIF and AVIF decoding, and encode_avif.
+#cmakedefine01 LIBFILES_HAS_HEIF
+// libjxl: JPEG XL decoding, encode_jxl and the JPEG repacking.
+#cmakedefine01 LIBFILES_HAS_JXL
+// LibRaw and the DNG SDK: camera raw, raw.h.
+#cmakedefine01 LIBFILES_HAS_RAW
+// giflib: native GIF documents, animation included.
+#cmakedefine01 LIBFILES_HAS_GIF
+// libtiff: native TIFF documents, pages included.
+#cmakedefine01 LIBFILES_HAS_TIFF

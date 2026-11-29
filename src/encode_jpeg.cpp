@@ -9,6 +9,7 @@
 #include "libfiles/exif.h"
 #include "encode_internal.h"
 #include "photoshop_internal.h"
+#include "pixels_internal.h"
 
 #include <algorithm>
 #include <csetjmp>
@@ -234,7 +235,8 @@ namespace libfiles
 			if (len > max_marker_payload)
 			{
 				throw encode_error(std::format("the {} block is {} bytes, over the {} byte JPEG marker limit", what,
-				                               len, max_marker_payload));
+				                               len, max_marker_payload),
+				                   error::too_large);
 			}
 		}
 
@@ -250,7 +252,7 @@ namespace libfiles
 		{
 			std::vector<std::uint8_t> result;
 			if (iptc.size() > (std::numeric_limits<std::uint32_t>::max)())
-				throw encode_error("IPTC block is too large");
+				throw encode_error("IPTC block is too large", error::too_large);
 
 			result.reserve(4u + 2u + 2u + 4u + iptc.size() + (iptc.size() & 1u));
 
@@ -388,7 +390,8 @@ namespace libfiles
 				{
 					throw encode_error(
 						std::format("the icc profile is {} bytes, needing {} of the {} APP2 segments JPEG allows",
-					                metadata.icc.size(), icc_segments, icc_max_segments));
+					                metadata.icc.size(), icc_segments, icc_max_segments),
+						error::too_large);
 				}
 			}
 		}
@@ -530,66 +533,88 @@ namespace libfiles
 		}
 	}
 
-	void jpeg_encoder::start(const std::uint32_t width, const std::uint32_t height, const std::uint16_t orientation,
-	                         const embedded_metadata& metadata, const jpeg_options& options)
+	result<void> jpeg_encoder::start(const std::uint32_t width, const std::uint32_t height,
+	                                 const std::uint16_t orientation, const embedded_metadata& metadata,
+	                                 const jpeg_options& options)
 	{
 		_state->notes.clear();
 		// A JPEG says nothing of PQ or HLG, so a signal written as it is would show as SDR, washed out.
-		if (metadata.hdr) throw encode_error("a JPEG cannot hold an HDR picture's signal: map it to SDR first");
-		check_metadata_fits(metadata, _state->notes);
+		if (metadata.hdr)
+			return {error::unsupported, "a JPEG cannot hold an HDR picture's signal: map it to SDR first"};
 
-		setup(width, height, options);
-		jpeg_start_compress(&_state->cinfo, TRUE);
-
-		_state->result_width = _state->cinfo.jpeg_width;
-		_state->result_height = _state->cinfo.jpeg_height;
-
-		if (!metadata.exif.empty())
+		try
 		{
-			if (is_exif_signature(metadata.exif))
+			check_metadata_fits(metadata, _state->notes);
+
+			setup(width, height, options);
+			jpeg_start_compress(&_state->cinfo, TRUE);
+
+			_state->result_width = _state->cinfo.jpeg_width;
+			_state->result_height = _state->cinfo.jpeg_height;
+
+			if (!metadata.exif.empty())
 			{
-				write_marker_checked(&_state->cinfo, XMP_EXIF_MARKER, metadata.exif.data(), metadata.exif.size());
+				if (is_exif_signature(metadata.exif))
+				{
+					write_marker_checked(&_state->cinfo, XMP_EXIF_MARKER, metadata.exif.data(), metadata.exif.size());
+				}
+				else
+				{
+					std::vector<std::uint8_t> marker;
+					marker.reserve(exif_signature.size() + metadata.exif.size());
+					marker.insert(marker.begin(), exif_signature.begin(), exif_signature.end());
+					marker.insert(marker.end(), metadata.exif.begin(), metadata.exif.end());
+					write_marker_checked(&_state->cinfo, XMP_EXIF_MARKER, marker.data(), marker.size());
+				}
 			}
-			else
+			else if (orientation != 1 && orientation != 0)
+			{
+				auto exif = orientation_exif(orientation);
+
+				exif.insert(exif.begin(), exif_signature.begin(), exif_signature.end());
+				write_marker_checked(&_state->cinfo, XMP_EXIF_MARKER, exif.data(), exif.size());
+			}
+
+			if (!metadata.iptc.empty() || !metadata.photoshop.empty())
+			{
+				write_photoshop_markers(&_state->cinfo, metadata.iptc, metadata.photoshop, _state->notes);
+			}
+
+			if (!metadata.xmp.empty())
 			{
 				std::vector<std::uint8_t> marker;
-				marker.reserve(exif_signature.size() + metadata.exif.size());
-				marker.insert(marker.begin(), exif_signature.begin(), exif_signature.end());
-				marker.insert(marker.end(), metadata.exif.begin(), metadata.exif.end());
+				marker.reserve(xmp_signature.size() + metadata.xmp.size());
+				marker.insert(marker.begin(), xmp_signature.begin(), xmp_signature.end());
+				marker.insert(marker.end(), metadata.xmp.begin(), metadata.xmp.end());
 				write_marker_checked(&_state->cinfo, XMP_EXIF_MARKER, marker.data(), marker.size());
 			}
-		}
-		else if (orientation != 1 && orientation != 0)
-		{
-			auto exif = orientation_exif(orientation);
 
-			exif.insert(exif.begin(), exif_signature.begin(), exif_signature.end());
-			write_marker_checked(&_state->cinfo, XMP_EXIF_MARKER, exif.data(), exif.size());
+			if (!metadata.icc.empty())
+			{
+				write_icc_marker(&_state->cinfo, metadata.icc);
+			}
 		}
-
-		if (!metadata.iptc.empty() || !metadata.photoshop.empty())
+		catch (const encode_error& e)
 		{
-			write_photoshop_markers(&_state->cinfo, metadata.iptc, metadata.photoshop, _state->notes);
+			jpeg_abort_compress(&_state->cinfo);
+			return {e.kind(), e.what()};
 		}
 
-		if (!metadata.xmp.empty())
-		{
-			std::vector<std::uint8_t> marker;
-			marker.reserve(xmp_signature.size() + metadata.xmp.size());
-			marker.insert(marker.begin(), xmp_signature.begin(), xmp_signature.end());
-			marker.insert(marker.end(), metadata.xmp.begin(), metadata.xmp.end());
-			write_marker_checked(&_state->cinfo, XMP_EXIF_MARKER, marker.data(), marker.size());
-		}
-
-		if (!metadata.icc.empty())
-		{
-			write_icc_marker(&_state->cinfo, metadata.icc);
-		}
+		return {};
 	}
 
-	void jpeg_encoder::write_rows(std::uint8_t** rows, const std::uint32_t count) const
+	result<void> jpeg_encoder::write_rows(std::uint8_t** rows, const std::uint32_t count)
 	{
-		jpeg_write_scanlines(&_state->cinfo, rows, count);
+		try
+		{
+			jpeg_write_scanlines(&_state->cinfo, rows, count);
+			return {};
+		}
+		catch (const encode_error& e)
+		{
+			jpeg_abort_compress(&_state->cinfo);
+			return {e.kind(), e.what()};
+		}
 	}
 
 	std::uint32_t jpeg_encoder::next_row() const noexcept
@@ -597,32 +622,52 @@ namespace libfiles
 		return _state->cinfo.next_scanline;
 	}
 
-	std::vector<std::uint8_t> jpeg_encoder::complete(const bool can_abort)
+	result<std::vector<std::uint8_t>> jpeg_encoder::complete(const bool can_abort)
 	{
 		if (can_abort && _state->cinfo.next_scanline < _state->cinfo.image_height)
 		{
 			jpeg_abort_compress(&_state->cinfo);
+			_state->result.clear();
+			return {error::cancelled, "the JPEG was abandoned before its last row"};
 		}
-		else
+
+		try
 		{
 			jpeg_finish_compress(&_state->cinfo);
 		}
+		catch (const encode_error& e)
+		{
+			jpeg_abort_compress(&_state->cinfo);
+			_state->result.clear();
+			return {e.kind(), e.what()};
+		}
+
 		// complete() is terminal for this image, so hand the buffer out rather than copying it.
 		return std::move(_state->result);
 	}
 
-	std::vector<std::uint8_t> jpeg_encoder::encode(const std::uint32_t width, const std::uint32_t height,
-	                                               const std::uint8_t* pixels, const std::size_t stride,
-	                                               const std::uint16_t orientation, const embedded_metadata& metadata,
-	                                               const jpeg_options& options)
+	result<encoded> jpeg_encoder::encode(const image_view& image, const embedded_metadata& metadata,
+	                                     const jpeg_options& options)
 	{
-		start(width, height, orientation, metadata, options);
+		const auto gray = image.format == pixel_format::gray8;
+		if (!gray && image.format != pixel_format::bgrx8 && image.format != pixel_format::bgra8)
+			return {error::unsupported, "a JPEG is written from bgrx8, bgra8 or gray8 pixels"};
+		if (!image.valid()) return {error::invalid_argument, "the view holds no picture to encode"};
+
+		auto row_options = options;
+		row_options.grayscale = gray;
+		row_options.bgr24 = false;
+
+		const auto width = static_cast<std::uint32_t>(image.width);
+		const auto height = static_cast<std::uint32_t>(image.height);
+		if (const auto started = start(width, height, image.orientation, metadata, row_options); !started)
+			return {started.error(), std::string(started.message())};
 
 		std::vector<std::uint8_t*> rows(height);
 
 		for (std::uint32_t i = 0; i < height; i++)
 		{
-			rows[i] = const_cast<std::uint8_t*>(pixels + stride * i);
+			rows[i] = const_cast<std::uint8_t*>(detail::row_of(image, static_cast<int>(i)));
 		}
 
 		// jpeg_write_scanlines may consume fewer rows than offered, so always resume
@@ -630,10 +675,13 @@ namespace libfiles
 		while (_state->cinfo.next_scanline < height)
 		{
 			const auto next = _state->cinfo.next_scanline;
-			write_rows(rows.data() + next, height - next);
+			if (const auto written = write_rows(rows.data() + next, height - next); !written)
+				return {written.error(), std::string(written.message())};
 		}
 
-		return complete();
+		auto data = complete();
+		if (!data) return {data.error(), std::string(data.message())};
+		return encoded{std::move(*data), _state->notes};
 	}
 
 	std::uint32_t jpeg_encoder::width() const noexcept
@@ -689,7 +737,7 @@ namespace libfiles
 		}
 	}
 
-	bool jpeg_transformer::read_header(const std::span<const std::uint8_t> jpeg)
+	result<void> jpeg_transformer::read_header(const std::span<const std::uint8_t> jpeg)
 	{
 		// The object is reused for every image. A stream that suspended part way through its header, or a
 		// turn a throw abandoned, leaves parse state behind that this read would otherwise resume into.
@@ -699,7 +747,17 @@ namespace libfiles
 		_state->mem_source.next_input_byte = jpeg.data();
 		_state->dinfo.src = &_state->mem_source;
 
-		return JPEG_HEADER_OK == jpeg_read_header(&_state->dinfo, TRUE);
+		try
+		{
+			// Every byte is offered at once, so a header that is not whole has been cut short.
+			if (jpeg_read_header(&_state->dinfo, TRUE) != JPEG_HEADER_OK)
+				return {error::truncated, "the JPEG ends before its header does"};
+			return {};
+		}
+		catch (const encode_error& e)
+		{
+			return {e.kind(), e.what()};
+		}
 	}
 
 	std::uint32_t jpeg_transformer::width() const noexcept
@@ -757,121 +815,148 @@ namespace libfiles
 			jpeg_abort_compress(&encoder._state->cinfo);
 		});
 
-		const auto transform = to_transform(orientation);
-		_state->mem_source.bytes_in_buffer = jpeg.size();
-		_state->mem_source.next_input_byte = jpeg.data();
-
-		constexpr JCOPY_OPTION copyoption = JCOPYOPT_ALL;
-
-		jpeg_transform_info transformoption = {}; // image transformation options
-		// perfect refuses a turn that would land on a partial MCU. The alternative, trimming, drops up to
-		// 15 edge pixels the user could see in the preview; the caller re-encodes those instead.
-		transformoption.perfect = TRUE;
-		transformoption.slow_hflip = FALSE;
-		transformoption.transform = transform;
-		transformoption.trim = FALSE;
-		transformoption.force_grayscale = FALSE;
-		transformoption.crop = FALSE;
-		transformoption.crop_width_set = JCROP_UNSET;
-		transformoption.crop_height_set = JCROP_UNSET;
-		transformoption.crop_xoffset_set = JCROP_UNSET;
-		transformoption.crop_yoffset_set = JCROP_UNSET;
-
-		// Enable saving of extra markers that we want to copy
-		jcopy_markers_setup(&_state->dinfo, copyoption);
-
-		// Read file header
-		if (JPEG_HEADER_OK == jpeg_read_header(&_state->dinfo, TRUE))
+		try
 		{
-			result.width = _state->dinfo.image_width;
-			result.height = _state->dinfo.image_height;
+			const auto transform = to_transform(orientation);
+			_state->mem_source.bytes_in_buffer = jpeg.size();
+			_state->mem_source.next_input_byte = jpeg.data();
 
-			// Any space needed by a transform option must be requested before jpeg_read_coefficients so
-			// that memory allocation will be done right. Requesting it allocates nothing yet, so the
-			// budget below still comes before anything large.
-			if (!jtransform_request_workspace(&_state->dinfo, &transformoption))
+			constexpr JCOPY_OPTION copyoption = JCOPYOPT_ALL;
+
+			jpeg_transform_info transformoption = {}; // image transformation options
+			// perfect refuses a turn that would land on a partial MCU. The alternative, trimming, drops up to
+			// 15 edge pixels the user could see in the preview; the caller re-encodes those instead.
+			transformoption.perfect = TRUE;
+			transformoption.slow_hflip = FALSE;
+			transformoption.transform = transform;
+			transformoption.trim = FALSE;
+			transformoption.force_grayscale = FALSE;
+			transformoption.crop = FALSE;
+			transformoption.crop_width_set = JCROP_UNSET;
+			transformoption.crop_height_set = JCROP_UNSET;
+			transformoption.crop_xoffset_set = JCROP_UNSET;
+			transformoption.crop_yoffset_set = JCROP_UNSET;
+
+			// Enable saving of extra markers that we want to copy
+			jcopy_markers_setup(&_state->dinfo, copyoption);
+
+			// Read file header
+			if (JPEG_HEADER_OK == jpeg_read_header(&_state->dinfo, TRUE))
 			{
-				// Refused as imperfect. An empty result tells the caller to take the re-encode path.
-				result.unsupported = true;
-				result.error = "the JPEG transform would move a partial MCU";
-				return result;
-			}
+				result.width = _state->dinfo.image_width;
+				result.height = _state->dinfo.image_height;
 
-			// jpeg_read_coefficients holds every coefficient of the full-resolution image, and transupp
-			// requests a workspace array the same size for every transform but a plain horizontal flip.
-			// Neither shrinks the way a decode does, so the scaled budget a decode applies says nothing
-			// about a turn - and without this a hundred-megapixel photograph reached libjpeg asking for
-			// gigabytes. Asked after the perfect test, so the caller is told why only for a turn that
-			// could have been lossless: re-encoding that instead would hold the decoded picture and a
-			// turned copy, more than this was refused for, and lose quality besides.
-			result.workspace_bytes = coefficient_bytes() * 2;
-
-			if (static_cast<std::uint64_t>(result.workspace_bytes) > budget)
-			{
-				result.over_budget = true;
-				result.error = "the JPEG coefficient transform exceeds its memory budget";
-				return result;
-			}
-
-			constexpr jpeg_options encode_options;
-
-			encoder.setup(_state->dinfo.image_width, _state->dinfo.image_height, encode_options);
-
-			// Read source file as DCT coefficients
-			auto* const src_coef_arrays = jpeg_read_coefficients(&_state->dinfo);
-
-			// Null means libjpeg suspended. The source manager offers the whole file at once, so that
-			// only happens when the entropy data ends early, and transupp indexes this array unchecked.
-			if (src_coef_arrays == nullptr)
-			{
-				result.invalid = true;
-				result.error = "the JPEG coefficient stream is incomplete";
-				return result;
-			}
-
-			auto& cinfo = encoder._state->cinfo;
-
-			// Initialize destination compression parameters from source values
-			jpeg_copy_critical_parameters(&_state->dinfo, &cinfo);
-
-			// Adjust destination parameters if required by transform options;
-			// also find out which set of coefficient arrays will hold the output.
-			auto* const dst_coef_arrays = jtransform_adjust_parameters(&_state->dinfo, &cinfo, src_coef_arrays,
-			                                                           &transformoption);
-
-			// Start compressor (note no image data is actually written here)
-			jpeg_write_coefficients(&cinfo, dst_coef_arrays);
-
-			// Example of code that also updates thumbnail
-			// https://github.com/kraxel/fbida/blob/master/jpegtools.c
-			//
-			for (auto* marker = _state->dinfo.marker_list; marker != nullptr; marker = marker->next)
-			{
-				const std::span<const std::uint8_t> block = {marker->data, marker->data_length};
-
-				if (marker->marker == XMP_EXIF_MARKER && is_exif_signature(block))
+				// Any space needed by a transform option must be requested before jpeg_read_coefficients so
+				// that memory allocation will be done right. Requesting it allocates nothing yet, so the
+				// budget below still comes before anything large.
+				if (!jtransform_request_workspace(&_state->dinfo, &transformoption))
 				{
-					const auto fixed = fix_dims(block, cinfo.image_width, cinfo.image_height);
-					marker->data = static_cast<std::uint8_t*>(
-						_state->dinfo.mem->alloc_large(reinterpret_cast<j_common_ptr>(&_state->dinfo), JPOOL_IMAGE,
-					                                   fixed.size()));
-					marker->original_length = static_cast<unsigned int>(fixed.size());
-					marker->data_length = static_cast<unsigned int>(fixed.size());
-					std::memcpy(marker->data, fixed.data(), fixed.size());
+					// Refused as imperfect. An empty result tells the caller to take the re-encode path.
+					result.unsupported = true;
+					result.error = "the JPEG transform would move a partial MCU";
+					return result;
 				}
+
+				// jpeg_read_coefficients holds every coefficient of the full-resolution image, and transupp
+				// requests a workspace array the same size for every transform but a plain horizontal flip.
+				// Neither shrinks the way a decode does, so the scaled budget a decode applies says nothing
+				// about a turn - and without this a hundred-megapixel photograph reached libjpeg asking for
+				// gigabytes. Asked after the perfect test, so the caller is told why only for a turn that
+				// could have been lossless: re-encoding that instead would hold the decoded picture and a
+				// turned copy, more than this was refused for, and lose quality besides.
+				result.workspace_bytes = coefficient_bytes() * 2;
+
+				if (static_cast<std::uint64_t>(result.workspace_bytes) > budget)
+				{
+					result.over_budget = true;
+					result.error = "the JPEG coefficient transform exceeds its memory budget";
+					return result;
+				}
+
+				constexpr jpeg_options encode_options;
+
+				encoder.setup(_state->dinfo.image_width, _state->dinfo.image_height, encode_options);
+
+				// Read source file as DCT coefficients
+				auto* const src_coef_arrays = jpeg_read_coefficients(&_state->dinfo);
+
+				// Null means libjpeg suspended. The source manager offers the whole file at once, so that
+				// only happens when the entropy data ends early, and transupp indexes this array unchecked.
+				if (src_coef_arrays == nullptr)
+				{
+					result.invalid = true;
+					result.truncated = true;
+					result.error = "the JPEG coefficient stream is incomplete";
+					return result;
+				}
+
+				auto& cinfo = encoder._state->cinfo;
+
+				// Initialize destination compression parameters from source values
+				jpeg_copy_critical_parameters(&_state->dinfo, &cinfo);
+
+				// Adjust destination parameters if required by transform options;
+				// also find out which set of coefficient arrays will hold the output.
+				auto* const dst_coef_arrays = jtransform_adjust_parameters(&_state->dinfo, &cinfo,
+				                                      src_coef_arrays, &transformoption);
+
+				// Start compressor (note no image data is actually written here)
+				jpeg_write_coefficients(&cinfo, dst_coef_arrays);
+
+				// Example of code that also updates thumbnail
+				// https://github.com/kraxel/fbida/blob/master/jpegtools.c
+				//
+				for (auto* marker = _state->dinfo.marker_list; marker != nullptr; marker = marker->next)
+				{
+					const std::span<const std::uint8_t> block = {marker->data, marker->data_length};
+
+					if (marker->marker == XMP_EXIF_MARKER && is_exif_signature(block))
+					{
+						const auto fixed = fix_dims(block, cinfo.image_width, cinfo.image_height);
+						marker->data = static_cast<std::uint8_t*>(
+							_state->dinfo.mem->alloc_large(reinterpret_cast<j_common_ptr>(&_state->dinfo), JPOOL_IMAGE,
+						                                   fixed.size()));
+						marker->original_length = static_cast<unsigned int>(fixed.size());
+						marker->data_length = static_cast<unsigned int>(fixed.size());
+						std::memcpy(marker->data, fixed.data(), fixed.size());
+					}
+				}
+
+				// Copy to the output file any extra markers that we want to preserve
+				jcopy_markers_execute(&_state->dinfo, &cinfo, copyoption);
+
+				// Execute image transformation, if any
+				jtransform_execute_transform(&_state->dinfo, &cinfo, src_coef_arrays, &transformoption);
+
+				auto completed = encoder.complete(false);
+				if (!completed)
+				{
+					result.invalid = true;
+					result.error = completed.message();
+					return result;
+				}
+
+				result.data = std::move(*completed);
+				jpeg_finish_decompress(&_state->dinfo);
 			}
 
-			// Copy to the output file any extra markers that we want to preserve
-			jcopy_markers_execute(&_state->dinfo, &cinfo, copyoption);
-
-			// Execute image transformation, if any
-			jtransform_execute_transform(&_state->dinfo, &cinfo, src_coef_arrays, &transformoption);
-
-			result.data = encoder.complete(false);
-			jpeg_finish_decompress(&_state->dinfo);
+			return result;
 		}
-
-		return result;
+		catch (const std::bad_alloc&)
+		{
+			result.data.clear();
+			result.resource_limit = true;
+			result.error = "not enough memory for the JPEG coefficient transform";
+			return result;
+		}
+		catch (const encode_error& error)
+		{
+			// libjpeg failed part way: a stream it cannot read, though its header could be.
+			result.data.clear();
+			result.invalid = true;
+			result.error = error.what();
+			return result;
+		}
 	}
 
 	lossless_turn jpeg_transformer::transform(const std::span<const std::uint8_t> jpeg, jpeg_encoder& encoder,
@@ -886,7 +971,7 @@ namespace libfiles
 			return result;
 		}
 
-		// This is the status-returning sibling of turn(). It uses the same transupp path, but keeps
+		// The sibling of turn() with a caller's choices. It uses the same transupp path, and keeps
 		// malformed/unsupported/over-budget/cancelled outcomes distinguishable for a caller that must
 		// not silently fall back to a lossy re-encode.
 		jpeg_abort_decompress(&_state->dinfo);
@@ -982,6 +1067,7 @@ namespace libfiles
 			if (!source_coefficients)
 			{
 				result.invalid = true;
+				result.truncated = true;
 				result.error = "the JPEG coefficient stream is incomplete";
 				return result;
 			}
@@ -993,7 +1079,7 @@ namespace libfiles
 			destination.optimize_coding = options.optimize_coding ? TRUE : FALSE;
 			if (options.progressive) jpeg_simple_progression(&destination);
 			auto* const destination_coefficients = jtransform_adjust_parameters(&_state->dinfo, &destination,
-			                                                                    source_coefficients, &transformoption);
+			                                               source_coefficients, &transformoption);
 			if (options.density)
 			{
 				destination.density_unit = static_cast<UINT8>(options.density->unit);
@@ -1022,7 +1108,15 @@ namespace libfiles
 			report(3);
 			if (stop()) return result;
 
-			result.data = encoder.complete(false);
+			auto completed = encoder.complete(false);
+			if (!completed)
+			{
+				result.invalid = true;
+				result.error = completed.message();
+				return result;
+			}
+
+			result.data = std::move(*completed);
 			jpeg_finish_decompress(&_state->dinfo);
 			report(4);
 			return result;

@@ -4,11 +4,12 @@
 
 // Purpose: The HDR still mapping and the 16-bit row writer the still decoders share, an HDR signal's light and
 // back, and the public conversions hdr.h declares for a picture's signal: shown as SDR, and given the edit its SDR
-// rendition was given; hdr_internal.h has the rules. The PQ and BT.2390 arithmetic follows Diffractor's HDR video,
-// so a still and a clip from the same phone show alike.
+// rendition was given; hdr_internal.h has the rules. PQ's light and the BT.2390 roll-off are public, so an
+// application's HDR video can show as a still from the same phone does.
 
 #include "hdr_internal.h"
 #include "libfiles/hdr.h"
+#include "pixels_internal.h"
 #include <algorithm>
 #include <cmath>
 #include <format>
@@ -34,6 +35,46 @@ namespace libfiles
 		if (intensity_target > 0.0 && intensity_target < 10000.0) return intensity_target;
 		return 0.0;
 	}
+
+	namespace
+	{
+		// SMPTE ST 2084's constants.
+		constexpr double pq_m1 = 2610.0 / 16384.0;
+		constexpr double pq_m2 = 2523.0 / 4096.0 * 128.0;
+		constexpr double pq_c1 = 3424.0 / 4096.0;
+		constexpr double pq_c2 = 2413.0 / 4096.0 * 32.0;
+		constexpr double pq_c3 = 2392.0 / 4096.0 * 32.0;
+	}
+
+	double pq_to_nits(const double signal) noexcept
+	{
+		const auto p = std::pow(std::clamp(signal, 0.0, 1.0), 1.0 / pq_m2);
+		return 10000.0 * std::pow(std::max(p - pq_c1, 0.0) / (pq_c2 - pq_c3 * p), 1.0 / pq_m1);
+	}
+
+	double pq_from_nits(const double nits) noexcept
+	{
+		const auto y = std::pow(std::clamp(nits / 10000.0, 0.0, 1.0), pq_m1);
+		return std::pow((pq_c1 + pq_c2 * y) / (1.0 + pq_c3 * y), pq_m2);
+	}
+
+	double bt2390_eetf(const double signal, const double source_peak, const double target_peak) noexcept
+	{
+		if (source_peak <= target_peak) return std::min(signal, target_peak);
+
+		const auto max_lum = target_peak / source_peak;
+		const auto knee = 1.5 * max_lum - 0.5;
+		const auto e = std::clamp(signal / source_peak, 0.0, 1.0);
+		if (e < knee) return e * source_peak;
+
+		const auto t = (e - knee) / (1.0 - knee);
+		const auto t2 = t * t;
+		const auto t3 = t2 * t;
+		const auto rolled = (2.0 * t3 - 3.0 * t2 + 1.0) * knee + (t3 - 2.0 * t2 + t) * (1.0 - knee) +
+		                    (-2.0 * t3 + 3.0 * t2) * max_lum;
+
+		return rolled * source_peak;
+	}
 }
 
 namespace libfiles::detail
@@ -43,28 +84,6 @@ namespace libfiles::detail
 		constexpr double default_pq_peak_nits = 1000.0;
 		constexpr int gain_size = 4096;
 		constexpr int encode_size = 4096;
-
-		// SMPTE ST 2084: PQ signal, 0 to 1, against absolute light in nits.
-		namespace pq
-		{
-			constexpr double m1 = 2610.0 / 16384.0;
-			constexpr double m2 = 2523.0 / 4096.0 * 128.0;
-			constexpr double c1 = 3424.0 / 4096.0;
-			constexpr double c2 = 2413.0 / 4096.0 * 32.0;
-			constexpr double c3 = 2392.0 / 4096.0 * 32.0;
-
-			double to_nits(const double signal)
-			{
-				const auto p = std::pow(std::clamp(signal, 0.0, 1.0), 1.0 / m2);
-				return 10000.0 * std::pow(std::max(p - c1, 0.0) / (c2 - c3 * p), 1.0 / m1);
-			}
-
-			double from_nits(const double nits)
-			{
-				const auto y = std::pow(std::clamp(nits / 10000.0, 0.0, 1.0), m1);
-				return std::pow((c1 + c2 * y) / (1.0 + c3 * y), m2);
-			}
-		}
 
 		// BT.2100's HLG inverse OETF: signal, 0 to 1, to scene light, 0 to 1; and its OETF.
 		namespace hlg
@@ -84,27 +103,6 @@ namespace libfiles::detail
 				const auto e = std::clamp(light, 0.0, 1.0);
 				return e <= 1.0 / 12.0 ? std::sqrt(3.0 * e) : a * std::log(12.0 * e - b) + c;
 			}
-		}
-
-		// The BT.2390 EETF, between PQ signals: below the knee the signal passes untouched, so midtones and
-		// reference white keep their brightness; above it a Hermite spline rolls the highlights into the
-		// target's peak rather than clipping them.
-		double bt2390_eetf(const double signal, const double source_peak, const double target_peak)
-		{
-			if (source_peak <= target_peak) return std::min(signal, target_peak);
-
-			const auto max_lum = target_peak / source_peak;
-			const auto knee = 1.5 * max_lum - 0.5;
-			const auto e = std::clamp(signal / source_peak, 0.0, 1.0);
-			if (e < knee) return e * source_peak;
-
-			const auto t = (e - knee) / (1.0 - knee);
-			const auto t2 = t * t;
-			const auto t3 = t2 * t;
-			const auto rolled = (2.0 * t3 - 3.0 * t2 + 1.0) * knee + (t3 - 2.0 * t2 + t) * (1.0 - knee) +
-			                    (-2.0 * t3 + 3.0 * t2) * max_lum;
-
-			return rolled * source_peak;
 		}
 
 		using matrix = std::array<double, 9>;
@@ -170,8 +168,8 @@ namespace libfiles::detail
 			k.hlg = source.transfer == hdr_transfer::hlg;
 			const auto stated = source.peak_nits();
 			const auto peak = stated > 0.0 ? std::clamp(stated, sdr_white_nits, 10000.0) : default_pq_peak_nits;
-			k.source_peak = pq::from_nits(peak);
-			k.target_peak = pq::from_nits(sdr_white_nits);
+			k.source_peak = pq_from_nits(peak);
+			k.target_peak = pq_from_nits(sdr_white_nits);
 			return k;
 		}
 
@@ -182,14 +180,14 @@ namespace libfiles::detail
 
 			for (auto c = 0; c < 3; ++c)
 			{
-				light[c] = k.hlg ? hlg::to_scene(signal[c]) * sdr_white_nits : pq::to_nits(signal[c]);
+				light[c] = k.hlg ? hlg::to_scene(signal[c]) * sdr_white_nits : pq_to_nits(signal[c]);
 			}
 
 			const auto rgb = transform_vector(k.to_709, light);
 			const auto luminance = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
 			const auto mapped = k.hlg || luminance <= 0.0
 			                        ? std::max(luminance, 0.0)
-			                        : pq::to_nits(bt2390_eetf(pq::from_nits(luminance), k.source_peak, k.target_peak));
+			                        : pq_to_nits(bt2390_eetf(pq_from_nits(luminance), k.source_peak, k.target_peak));
 			const auto gain = luminance > 0.0 ? mapped / luminance : 0.0;
 			const auto white = std::clamp(mapped / sdr_white_nits, 0.0, 1.0);
 
@@ -229,25 +227,23 @@ namespace libfiles::detail
 			return format == pixel_format::bgrx8 || format == pixel_format::bgra8;
 		}
 
-		bool covers(const image_view& v, const std::uint32_t width, const std::uint32_t height)
+		bool covers(const image_view& v, const int width, const int height)
 		{
-			const auto pixel = is_wide(v.format) ? std::size_t{8} : std::size_t{4};
-			return v.pixels && v.width == width && v.height == height && v.stride >= pixel * width &&
-			       (is_wide(v.format) || is_packed(v.format));
+			return v.valid() && v.width == width && v.height == height && (is_wide(v.format) || is_packed(v.format));
 		}
 
 		// A pixel's red, green and blue, each 0 to 1, from bytes blue first or sixteen bits red first.
-		std::array<float, 3> read_rgb(const image_view& v, const std::uint32_t x, const std::uint32_t y)
+		std::array<float, 3> read_rgb(const image_view& v, const int x, const int y)
 		{
-			const auto* const row = v.pixels + v.stride * y;
+			const auto* const row = row_of(v, y);
 
 			if (is_wide(v.format))
 			{
-				const auto* const p = reinterpret_cast<const std::uint16_t*>(row) + std::size_t{x} * 4;
+				const auto* const p = reinterpret_cast<const std::uint16_t*>(row) + static_cast<std::size_t>(x) * 4;
 				return {p[0] / 65535.0f, p[1] / 65535.0f, p[2] / 65535.0f};
 			}
 
-			const auto* const p = row + std::size_t{x} * 4;
+			const auto* const p = row + static_cast<std::size_t>(x) * 4;
 			return {p[2] / 255.0f, p[1] / 255.0f, p[0] / 255.0f};
 		}
 	}
@@ -384,13 +380,13 @@ namespace libfiles::detail
 		for (auto i = 0; i < 65536; ++i)
 		{
 			const auto signal = i / 65535.0;
-			_light[i] = static_cast<float>(_hlg ? hlg::to_scene(signal) : pq::to_nits(signal) / sdr_white_nits);
+			_light[i] = static_cast<float>(_hlg ? hlg::to_scene(signal) : pq_to_nits(signal) / sdr_white_nits);
 		}
 	}
 
 	double hdr_light::signal(const double light) const noexcept
 	{
-		return _hlg ? hlg::from_scene(light) : pq::from_nits(light * sdr_white_nits);
+		return _hlg ? hlg::from_scene(light) : pq_from_nits(light * sdr_white_nits);
 	}
 
 	double hdr_light::peak() const noexcept
@@ -408,7 +404,7 @@ namespace libfiles::detail
 		for (auto i = 0; i < 65536; ++i)
 		{
 			const auto signal = i / 65535.0;
-			_light[i] = static_cast<float>(_hlg ? hlg::to_scene(signal) * sdr_white_nits : pq::to_nits(signal));
+			_light[i] = static_cast<float>(_hlg ? hlg::to_scene(signal) * sdr_white_nits : pq_to_nits(signal));
 		}
 
 		if (!_hlg)
@@ -420,7 +416,7 @@ namespace libfiles::detail
 				const auto nits = 10000.0 * root * root * root * root;
 				_gain[i] = nits > 0.0
 				               ? static_cast<float>(
-									 pq::to_nits(bt2390_eetf(pq::from_nits(nits), k.source_peak, k.target_peak)) / nits)
+									 pq_to_nits(bt2390_eetf(pq_from_nits(nits), k.source_peak, k.target_peak)) / nits)
 				               : 1.0f;
 			}
 		}
@@ -558,33 +554,37 @@ namespace libfiles::detail
 
 namespace libfiles
 {
-	bool map_hdr_to_sdr(const image_view& signal, const hdr_description& hdr, const pixel_format format,
-	                    const pixel_buffer& out)
+	result<void> map_hdr_to_sdr(const image_view& signal, const hdr_description& hdr, const pixel_format format,
+	                            const pixel_buffer& out)
 	{
-		if (!detail::is_wide(signal.format) || !detail::covers(signal, signal.width, signal.height) || !out.pixels ||
-		    (!detail::is_wide(format) && !detail::is_packed(format)) ||
-		    out.stride < (detail::is_wide(format) ? std::size_t{8} : std::size_t{4}) * signal.width)
-		{
-			return false;
-		}
+		if (!detail::is_wide(signal.format) || (!detail::is_wide(format) && !detail::is_packed(format)))
+			return {error::unsupported, "an HDR signal is rgbx16 or rgba16, mapped to bgrx8, bgra8, rgbx16 or rgba16"};
+
+		const auto width = static_cast<std::size_t>(signal.width);
+		if (!signal.valid() || !out.pixels ||
+		    out.stride < (detail::is_wide(format) ? std::size_t{8} : std::size_t{4}) * width)
+			return {error::invalid_argument, "the signal or the memory for its rendition does not hold the picture"};
 
 		const detail::hdr_mapping mapping(hdr);
-		detail::write_wide_rows(signal.pixels, signal.stride, 65535, signal.width, signal.height, false, &mapping,
-		                        format, out);
-		return true;
+		detail::write_wide_rows(signal.pixels, static_cast<std::size_t>(signal.stride), 65535,
+		                        static_cast<std::uint32_t>(signal.width), static_cast<std::uint32_t>(signal.height),
+		                        false, &mapping, format, out);
+		return {};
 	}
 
-	bool carry_sdr_edit(const image_view& signal, const hdr_description& hdr, const image_view& before,
-	                    const image_view& after, const pixel_buffer& out)
+	result<void> carry_sdr_edit(const image_view& signal, const hdr_description& hdr, const image_view& before,
+	                            const image_view& after, const pixel_buffer& out)
 	{
 		const auto width = signal.width;
 		const auto height = signal.height;
 
-		if (!detail::is_wide(signal.format) || !detail::covers(signal, width, height) ||
-		    !detail::covers(before, width, height) || !detail::covers(after, width, height) || !out.pixels ||
-		    out.stride < std::size_t{8} * width)
+		if (!detail::is_wide(signal.format)) return {error::unsupported, "an HDR signal is rgbx16 or rgba16"};
+
+		if (!detail::covers(signal, width, height) || !detail::covers(before, width, height) ||
+		    !detail::covers(after, width, height) || !out.pixels ||
+		    out.stride < std::size_t{8} * static_cast<std::size_t>(width))
 		{
-			return false;
+			return {error::invalid_argument, "the signal, its renditions and the memory for the edit are not one size"};
 		}
 
 		// The renditions are BT.709 and sRGB-encoded; the gain each channel takes is worked out in the signal's own
@@ -597,7 +597,7 @@ namespace libfiles
 		std::vector<float> decode_16(65536);
 		for (auto i = 0; i < 65536; ++i) decode_16[i] = static_cast<float>(detail::srgb_decode(i / 65535.0));
 
-		const auto linear = [&](const image_view& v, const std::uint32_t x, const std::uint32_t y)
+		const auto linear = [&](const image_view& v, const int x, const int y)
 		{
 			const auto encoded = detail::read_rgb(v, x, y);
 			std::array<double, 3> rgb{};
@@ -611,15 +611,15 @@ namespace libfiles
 			};
 		};
 
-		for (std::uint32_t y = 0; y < height; ++y)
+		for (auto y = 0; y < height; ++y)
 		{
-			const auto* const src = reinterpret_cast<const std::uint16_t*>(signal.pixels + signal.stride * y);
-			auto* const dst = reinterpret_cast<std::uint16_t*>(out.pixels + out.stride * y);
+			const auto* const src = reinterpret_cast<const std::uint16_t*>(detail::row_of(signal, y));
+			auto* const dst = reinterpret_cast<std::uint16_t*>(out.pixels + out.stride * static_cast<std::size_t>(y));
 
-			for (std::uint32_t x = 0; x < width; ++x)
+			for (auto x = 0; x < width; ++x)
 			{
-				const auto* const s = src + std::size_t{x} * 4;
-				auto* const d = dst + std::size_t{x} * 4;
+				const auto* const s = src + static_cast<std::size_t>(x) * 4;
+				auto* const d = dst + static_cast<std::size_t>(x) * 4;
 				const auto was = linear(before, x, y);
 				const auto now = linear(after, x, y);
 
@@ -645,6 +645,6 @@ namespace libfiles
 			}
 		}
 
-		return true;
+		return {};
 	}
 }

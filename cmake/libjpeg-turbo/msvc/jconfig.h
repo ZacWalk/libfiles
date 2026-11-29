@@ -91,8 +91,11 @@ typedef signed int INT32;
 
 #define THREAD_LOCAL __declspec(thread) 
 
-/* SIMD dispatch architecture selector (values from simd/jsimdconst.h). */
-#ifdef _WIN64
+/* SIMD dispatch architecture selector (values from simd/jsimdconst.h). ARM64
+   defines _WIN64 too. */
+#if defined(_M_ARM64)
+#define SIMD_ARCHITECTURE ARM64
+#elif defined(_WIN64)
 #define SIMD_ARCHITECTURE X86_64
 #else
 #define SIMD_ARCHITECTURE I386

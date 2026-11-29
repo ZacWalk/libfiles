@@ -9,7 +9,10 @@
 # libfiles' own. gzread.c is left out, as Diffractor left it: nothing reads a gzip file through zlib.
 #
 # zlib-ng compiles one source per instruction set and dispatches among them at run time. The x86
-# sources are built on x86-64 and x86; on other architectures the generic C serves.
+# sources are built on x86-64 and x86; on ARM64 the Neon sources, which AArch64 always runs, and the
+# ARMv8 CRC32 one, whose instructions zlib-ng looks for at run time - by getauxval on Linux, sysctl on
+# Apple's platforms and IsProcessorFeaturePresent on Windows. On other architectures the generic C
+# serves.
 
 include_guard(GLOBAL)
 include("${CMAKE_CURRENT_LIST_DIR}/../.dd/dependencies.cmake")
@@ -34,6 +37,7 @@ set(_lf_zlib_definitions
     ZLIB_COMPAT WITH_ALL_FALLBACKS WITH_GZFILEOP NO_FSEEKO HAVE_BUILTIN_ASSUME_ALIGNED WITH_OPTIM)
 
 set(_lf_zlib_x86_sources "")
+set(_lf_zlib_arm_sources "")
 
 if(_lf_x86)
     set(_lf_zlib_x86_sources
@@ -53,6 +57,25 @@ if(_lf_x86)
     else()
         list(APPEND _lf_zlib_definitions HAVE_CPUID_GNU)
     endif()
+elseif(_lf_arm64)
+    # What zlib-ng's own CMake builds and defines for aarch64, run with GCC 13 and with MSVC for ARM64: the
+    # same sources, and the same definitions but for what the platform has - arm_acle.h, which MSVC lacks
+    # and for which acle_intrins.h reads <intrin.h>, and getauxval, which it looks for on Linux alone.
+    set(_lf_zlib_arm_sources
+        arm_features.c crc32_armv8.c adler32_neon.c chunkset_neon.c compare256_neon.c slide_hash_neon.c)
+    list(TRANSFORM _lf_zlib_arm_sources PREPEND "${_lf_zlib_src}/arch/arm/")
+
+    list(APPEND _lf_zlib_definitions ARM_FEATURES ARM_NEON ARM_NEON_HASLD4 ARM_CRC32 ARM_CRC32_INTRIN)
+
+    if(MSVC)
+        list(APPEND _lf_zlib_definitions __ARM_NEON__ _ARM_WINAPI_PARTITION_DESKTOP_SDK_AVAILABLE)
+    else()
+        list(APPEND _lf_zlib_definitions HAVE_ARM_ACLE_H)
+    endif()
+
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        list(APPEND _lf_zlib_definitions HAVE_SYS_AUXV_H ARM_AUXV_HAS_CRC32)
+    endif()
 endif()
 
 # MSVC has no __builtin_ctz, which fallback_builtins.h exists to supply; the GNU compilers do, and
@@ -67,7 +90,7 @@ endif()
 
 list(TRANSFORM _lf_zlib_sources PREPEND "${_lf_zlib_src}/")
 
-add_library(libfiles-zlib STATIC ${_lf_zlib_sources} ${_lf_zlib_x86_sources})
+add_library(libfiles-zlib STATIC ${_lf_zlib_sources} ${_lf_zlib_x86_sources} ${_lf_zlib_arm_sources})
 add_library(libfiles::zlib ALIAS libfiles-zlib)
 
 target_include_directories(libfiles-zlib PUBLIC "${CMAKE_CURRENT_LIST_DIR}/zlib-ng" "${_lf_zlib_src}")
@@ -112,6 +135,20 @@ if(_lf_x86 AND NOT MSVC)
 
         if(_lf_flags)
             set_source_files_properties("${_lf_source}" PROPERTIES COMPILE_OPTIONS "${_lf_flags}")
+        endif()
+    endforeach()
+endif()
+
+# The same for ARM64, with the flags zlib-ng's CMake gives GCC and Clang there: CRC32 is an extension to
+# ARMv8.0, so the source using it is built for armv8-a+crc, and the Neon ones for armv8-a+simd.
+if(_lf_arm64 AND NOT MSVC)
+    foreach(_lf_source IN LISTS _lf_zlib_arm_sources)
+        get_filename_component(_lf_name "${_lf_source}" NAME)
+
+        if(_lf_name STREQUAL "crc32_armv8.c")
+            set_source_files_properties("${_lf_source}" PROPERTIES COMPILE_OPTIONS "-march=armv8-a+crc")
+        elseif(_lf_name MATCHES "_neon\\.c$")
+            set_source_files_properties("${_lf_source}" PROPERTIES COMPILE_OPTIONS "-march=armv8-a+simd")
         endif()
     endforeach()
 endif()

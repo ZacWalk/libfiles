@@ -13,7 +13,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        # dd runs on x64 hosts alone, so the ARM64 legs skip its toolchain check and its test, and build
+        # and test the same presets with CMake and CTest - on Windows in MSVC's native ARM64 environment.
+        # ubuntu-26.04-arm runs the Ubuntu that ubuntu-latest does, so both Linux legs build with one GCC.
+        os: [windows-latest, ubuntu-latest, windows-11-arm, ubuntu-26.04-arm]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -33,15 +36,25 @@ jobs:
       - name: Validate pinned CMake dependency declarations
         run: pwsh -NoProfile -File dd.ps1 dep install --non-interactive
       - name: Check native toolchain
+        if: runner.arch == 'X64'
         run: pwsh -NoProfile -File dd.ps1 doctor --non-interactive
+      - name: Enter the ARM64 MSVC environment
+        if: runner.os == 'Windows' && runner.arch == 'ARM64'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: arm64
       - name: Build Release and Debug past dd's time limit
         # dd 0.2.2 stops a build after 600 seconds, and building every codec from nothing takes a
         # hosted runner about that long or longer. The trees are built here with dd's presets and,
-        # on Windows, dd's compiler environment; dd test then finds them current.
+        # on Windows x64, dd's compiler environment; dd test then finds them current.
         run: |
-          if ($IsWindows) {
+          if ($IsWindows -and $env:RUNNER_ARCH -eq 'X64') {
             $environment = (pwsh -NoProfile -File dd.ps1 env --json --non-interactive | ConvertFrom-Json).data.environment
             foreach ($name in $environment.PSObject.Properties.Name) { Set-Item "env:$name" $environment.$name }
+          }
+          # x64 binaries would pass here too, emulated: insist that MSVC targets ARM64.
+          if ($IsWindows -and $env:RUNNER_ARCH -eq 'ARM64' -and $env:VSCMD_ARG_TGT_ARCH -ne 'arm64') {
+            throw "MSVC targets '$env:VSCMD_ARG_TGT_ARCH', not arm64."
           }
           $platform = if ($IsWindows) { 'windows' } else { 'linux' }
           foreach ($config in 'release', 'debug') {
@@ -51,12 +64,26 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
       - name: Build and test Release and Debug
+        if: runner.arch == 'X64'
         run: pwsh -NoProfile -File dd.ps1 test --non-interactive
+      - name: Test Release and Debug with CTest
+        if: runner.arch == 'ARM64'
+        # dd test's CTest arguments, with more time per test than its 120 seconds: what a first ARM64
+        # run should report is a fault, not a slower Debug build of every codec. Both configurations
+        # are tested before the step fails, as dd does.
+        run: |
+          $platform = if ($IsWindows) { 'windows' } else { 'linux' }
+          $failed = @()
+          foreach ($config in 'release', 'debug') {
+            ctest --preset "$platform-$config" --output-on-failure --no-tests=error --timeout 300
+            if ($LASTEXITCODE) { $failed += $config }
+          }
+          if ($failed) { throw "CTest failed: $($failed -join ', ')" }
       - name: Upload failure diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: libfiles-${{ runner.os }}-diagnostics
+          name: libfiles-${{ runner.os }}${{ runner.arch == 'ARM64' && '-ARM64' || '' }}-diagnostics
           path: |
             tmp/**/dd-logs/*.log
             tmp/**/dd-ctest-*.xml

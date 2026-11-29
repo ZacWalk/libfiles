@@ -3,15 +3,20 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // Purpose: What the JPEG, PNG, WebP and JPEG XL encoders share: the signatures metadata blocks begin
-// with, and the EXIF block written when an image has no EXIF but an orientation.
+// with, the EXIF block written when an image has no EXIF but an orientation, and how an encode is abandoned
+// inside libfiles before its public call answers why.
 
 #pragma once
+
+#include "libfiles/result.h"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <span>
+#include <stdexcept>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -19,6 +24,35 @@
 namespace libfiles::encode_detail
 {
 	using namespace std::string_view_literals;
+
+	// How an encoder's own code and its codec's error handlers - libjpeg's and libpng's fatal errors, which leave
+	// the codec by an exception - abandon an encode. Never past libfiles: the public call that catches it answers
+	// its kind and its text in a result.
+	class encode_error : public std::runtime_error
+	{
+	public:
+		explicit encode_error(const std::string& what, const libfiles::error kind = libfiles::error::codec_failed) :
+			std::runtime_error(what), _kind(kind)
+		{
+		}
+
+		libfiles::error kind() const noexcept { return _kind; }
+
+	private:
+		libfiles::error _kind;
+	};
+
+	// Notes one after another, for the message of an encode that failed: the last says why.
+	inline std::string joined(const std::vector<std::string>& notes)
+	{
+		std::string text;
+		for (const auto& note : notes)
+		{
+			if (!text.empty()) text += "; ";
+			text += note;
+		}
+		return text;
+	}
 
 	inline constexpr auto xmp_signature = "http://ns.adobe.com/xap/1.0/\0"sv;
 	inline constexpr auto icc_signature = "ICC_PROFILE\0"sv;

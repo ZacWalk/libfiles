@@ -352,7 +352,7 @@ namespace
 		libfiles::reader r(file);
 		const auto plan = libfiles::plan_update(r, u);
 		libfiles::memory_stream out;
-		if (plan.ok()) libfiles::write_updated(r, plan, out);
+		if (plan.ok()) CHECK(libfiles::write_updated(r, plan, out));
 		return out.bytes();
 	}
 

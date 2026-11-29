@@ -215,7 +215,7 @@ TEST("native PNG metadata retains simultaneous short text XMP EXIF profile and a
 	source.metadata.push_back({libfiles::document_metadata::exif, libfiles::make_exif(fields)});
 	libfiles::xmp::meta packet;
 	packet.set_property_int(libfiles::xmp::ns::tiff, "Orientation", 6);
-	const auto xmp = packet.serialize();
+	const auto xmp = *packet.serialize();
 	source.metadata.push_back({libfiles::document_metadata::xmp, {xmp.begin(), xmp.end()}});
 	source.metadata.push_back({libfiles::document_metadata::comment, {'c'}});
 	source.metadata.push_back({libfiles::document_metadata::author, {'a'}});
@@ -397,6 +397,21 @@ TEST("native TIFF encoder keeps RGB pages and resolution")
 	}
 }
 
+TEST("native TIFF scan reads the ICC profile its writer keeps")
+{
+	auto source = rgb_document(5, 3);
+	std::vector<std::uint8_t> profile(300);
+	for (std::size_t i = 0; i < profile.size(); ++i) profile[i] = static_cast<std::uint8_t>(i * 7u + 1u);
+	source.metadata.push_back({libfiles::document_metadata::icc, profile});
+	const auto encoded = libfiles::encode_document(source, libfiles::image_format::tiff);
+	CHECK(encoded.success);
+	if (!encoded.success) return;
+	libfiles::reader input(encoded.data);
+	const auto scanned = libfiles::scan(input);
+	CHECK(scanned.success);
+	CHECK(scanned.metadata.icc == profile);
+}
+
 TEST("native TIFF metadata does not invent identity-only EXIF")
 {
 	const auto encoded = libfiles::encode_document(rgb_document(5, 3), libfiles::image_format::tiff);
@@ -448,7 +463,7 @@ TEST("native TIFF unassociated alpha and historical opaque storage are explicit 
 	{
 		CHECK(alpha.frames.front().pixels == opaque.frames.front().pixels);
 		std::vector<std::uint32_t> pixels(15);
-		libfiles::copy_bgra(opaque.frames.front().rows(), pixels, 5, false);
+		CHECK(libfiles::copy_bgra(opaque.frames.front().rows(), pixels, 5, false));
 		CHECK(std::ranges::all_of(pixels, [](const auto value) { return value >> 24 == 255; }));
 	}
 }
@@ -586,8 +601,8 @@ TEST("native TIFF encoder keeps every packed and alpha storage's displayed pixel
 		CHECK(libfiles::decode_document(input, libfiles::image_format::tiff, decoded).success);
 		if (decoded.frames.empty()) continue;
 		std::vector<std::uint32_t> expected(45), actual(45);
-		libfiles::copy_bgra(source.frames.front().rows(), expected, 9, false);
-		libfiles::copy_bgra(decoded.frames.front().rows(), actual, 9, false);
+		CHECK(libfiles::copy_bgra(source.frames.front().rows(), expected, 9, false));
+		CHECK(libfiles::copy_bgra(decoded.frames.front().rows(), actual, 9, false));
 		CHECK(expected == actual);
 	}
 }
@@ -598,16 +613,16 @@ TEST("native TIFF encoder keeps every packed and alpha storage's displayed pixel
 TEST("native JPEG row encoder and explicit coefficient transform report distinct outcomes")
 {
 	const auto source = rgb_document(64, 32);
-	libfiles::image_view view{source.frames.front().pixels.data(), source.frames.front().stride, source.info.width,
-	                          source.info.height, libfiles::pixel_format::bgrx8};
+	auto view = test_build::view_of(source.frames.front().pixels.data(), source.frames.front().stride,
+	                                source.info.width, source.info.height, libfiles::pixel_format::bgrx8);
 	// The row view is four-byte storage, so make a compact copy only for this test's input.
-	std::vector<std::uint8_t> bgrx(static_cast<std::size_t>(view.width) * view.height * 4);
-	for (std::uint32_t y = 0; y < view.height; ++y)
-		for (std::uint32_t x = 0; x < view.width; ++x)
-			std::memcpy(bgrx.data() + (static_cast<std::size_t>(y) * view.width + x) * 4,
+	std::vector<std::uint8_t> bgrx(static_cast<std::size_t>(view.width) * static_cast<std::size_t>(view.height) * 4);
+	for (std::uint32_t y = 0; y < source.info.height; ++y)
+		for (std::uint32_t x = 0; x < source.info.width; ++x)
+			std::memcpy(bgrx.data() + (static_cast<std::size_t>(y) * source.info.width + x) * 4,
 			            source.frames.front().pixels.data() + y * source.frames.front().stride + x * 3, 3);
 	view.pixels = bgrx.data();
-	view.stride = static_cast<std::size_t>(view.width) * 4;
+	view.stride = static_cast<std::ptrdiff_t>(view.width) * 4;
 	const auto encoded = libfiles::encode_document(view, libfiles::image_format::jpeg);
 	CHECK(encoded.success);
 	libfiles::jpeg_transformer density_transformer;
@@ -679,7 +694,7 @@ TEST("native encoders can reset EXIF and XMP orientation after an upright edit")
 	source.metadata.push_back({libfiles::document_metadata::exif, exif});
 	libfiles::xmp::meta xmp;
 	xmp.set_property_int(libfiles::xmp::ns::tiff, "Orientation", 6);
-	const auto packet = xmp.serialize();
+	const auto packet = *xmp.serialize();
 	source.metadata.push_back(
 		{libfiles::document_metadata::xmp, std::vector<std::uint8_t>(packet.begin(), packet.end())});
 	libfiles::document_encode_options options;
@@ -702,11 +717,11 @@ TEST("native encoders can reset EXIF and XMP orientation after an upright edit")
 	const auto refused = libfiles::encode_document(invalid, libfiles::image_format::jpeg, options);
 	CHECK(!refused.success && !refused.error.empty());
 	CHECK(source.metadata.front().bytes == exif);
-	libfiles::image_view rows{source.frames.front().pixels.data(), source.frames.front().stride, source.info.width,
-	                          source.info.height, libfiles::pixel_format::bgrx8};
+	auto rows = test_build::view_of(source.frames.front().pixels.data(), source.frames.front().stride,
+	                                source.info.width, source.info.height, libfiles::pixel_format::bgrx8);
 	auto rgba = rgb_document(9, 5, 4);
 	rows.pixels = rgba.frames.front().pixels.data();
-	rows.stride = rgba.frames.front().stride;
+	rows.stride = static_cast<std::ptrdiff_t>(rgba.frames.front().stride);
 	const std::vector<std::uint8_t> damaged{'b', 'a', 'd'};
 	libfiles::embedded_metadata bad;
 	bad.exif = damaged;

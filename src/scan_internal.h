@@ -21,6 +21,8 @@
 
 namespace libfiles::detail
 {
+	file_type identify_reader(reader& r);
+
 	// Thrown by a scanner for a file it cannot read as its format.
 	class format_error : public std::runtime_error
 	{

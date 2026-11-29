@@ -277,9 +277,22 @@ namespace libfiles
 	// created, digitized, modified and year then settle on what all the dates give.
 	void overlay(properties& into, const properties& from);
 
-	// A file's properties, from every block it keeps them in, by the one rule: a still's EXIF, then its IPTC,
-	// then its XMP packet; or a recording's container tags, then its packet. A block that cannot be read gives
-	// nothing and costs the others nothing. Empty for a file libfiles does not read. Never throws for a
-	// malformed file.
-	properties read_properties(reader& r, const scan_limits& limits = {});
+	struct scan_result;
+	struct media_scan_result;
+
+	struct [[nodiscard]] properties_result
+	{
+		properties values;
+		error code = error::none;
+		std::string diagnostic;
+
+		// Values from readable blocks are kept even when another block could not be read.
+		explicit operator bool() const noexcept { return code == error::none; }
+	};
+
+	// Reconcile the blocks from a scan already made, without reading the stream again. A successful result can
+	// have no properties. A failure says why, without discarding properties from other readable blocks.
+	properties_result read_properties(const scan_result& scanned);
+	properties_result read_properties(const media_scan_result& scanned);
+	properties_result read_properties(reader& r, const scan_limits& limits = {});
 }

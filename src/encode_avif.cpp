@@ -13,6 +13,7 @@
 #include "libfiles/exif.h"
 #include "libfiles/hdr.h"
 #include "encode_internal.h"
+#include "pixels_internal.h"
 #include "hdr_internal.h"
 #include "heif_internal.h"
 
@@ -114,16 +115,16 @@ namespace libfiles
 			const std::size_t channels = alpha ? 4 : 3;
 			const auto shift = 16 - bits;
 
-			for (std::uint32_t y = 0; y < image.height; ++y)
+			for (auto y = 0; y < image.height; ++y)
 			{
-				const auto* src = image.pixels + image.stride * y;
-				auto* dst = plane + static_cast<std::size_t>(stride) * y;
+				const auto* src = detail::row_of(image, y);
+				auto* dst = plane + static_cast<std::ptrdiff_t>(stride) * y;
 
 				if (wide)
 				{
 					const auto* samples = reinterpret_cast<const std::uint16_t*>(src);
 
-					for (std::uint32_t x = 0; x < image.width; ++x, samples += 4)
+					for (auto x = 0; x < image.width; ++x, samples += 4)
 					{
 						for (std::size_t c = 0; c < channels; ++c, dst += 2)
 						{
@@ -135,7 +136,7 @@ namespace libfiles
 				}
 				else
 				{
-					for (std::uint32_t x = 0; x < image.width; ++x, src += 4, dst += channels)
+					for (auto x = 0; x < image.width; ++x, src += 4, dst += channels)
 					{
 						dst[0] = src[2];
 						dst[1] = src[1];
@@ -154,10 +155,10 @@ namespace libfiles
 		{
 			auto grey = true;
 
-			for (std::uint32_t y = 0; y < map.height && grey; ++y)
+			for (auto y = 0; y < map.height && grey; ++y)
 			{
-				const auto* p = map.pixels + map.stride * y;
-				for (std::uint32_t x = 0; x < map.width && grey; ++x, p += 4) grey = p[0] == p[1] && p[1] == p[2];
+				const auto* p = detail::row_of(map, y);
+				for (auto x = 0; x < map.width && grey; ++x, p += 4) grey = p[0] == p[1] && p[1] == p[2];
 			}
 
 			if (!grey) return to_heif_image(map, false, 8, error);
@@ -178,11 +179,11 @@ namespace libfiles
 			int stride = 0;
 			auto* const plane = heif_image_get_plane(out, heif_channel_Y, &stride);
 
-			for (std::uint32_t y = 0; y < map.height; ++y)
+			for (auto y = 0; y < map.height; ++y)
 			{
-				const auto* src = map.pixels + map.stride * y;
-				auto* const dst = plane + static_cast<std::size_t>(stride) * y;
-				for (std::uint32_t x = 0; x < map.width; ++x, src += 4) dst[x] = src[1];
+				const auto* src = detail::row_of(map, y);
+				auto* const dst = plane + static_cast<std::ptrdiff_t>(stride) * y;
+				for (auto x = 0; x < map.width; ++x, src += 4) dst[x] = src[1];
 			}
 
 			return out;
@@ -274,8 +275,8 @@ namespace libfiles
 		                                           std::vector<std::string>& notes)
 		{
 			const auto& map = gain_map.image;
-			if (map.format != pixel_format::bgrx8 || !map.pixels || map.width == 0 || map.height == 0 ||
-			    map.stride < std::size_t{4} * map.width || map.width > picture.width || map.height > picture.height)
+			if (map.format != pixel_format::bgrx8 || !map.valid() || map.width > picture.width ||
+			    map.height > picture.height)
 			{
 				notes.emplace_back("the gain map is not bgrx8 within the picture's size, and is left out");
 				return {};
@@ -325,8 +326,8 @@ namespace libfiles
 			const std::array inputs{base, added.image};
 
 			std::vector<std::uint8_t> ispe(4, 0);
-			append_be32(ispe, picture.width);
-			append_be32(ispe, picture.height);
+			append_be32(ispe, static_cast<std::uint32_t>(picture.width));
+			append_be32(ispe, static_cast<std::uint32_t>(picture.height));
 
 			if (heif_context_add_item(context, "tmap", payload.data(), static_cast<int>(payload.size()),
 			                          &added.tone_map)
@@ -348,33 +349,20 @@ namespace libfiles
 		}
 	}
 
-	encoded encode_avif(const image_view& image, const std::uint16_t orientation, const embedded_metadata& metadata,
-	                    const avif_options& options)
+	result<encoded> encode_avif(const image_view& image, const embedded_metadata& metadata, const avif_options& options)
 	{
-		encoded result;
-
 		if (image.format != pixel_format::bgrx8 && image.format != pixel_format::bgra8 && !is_wide(image.format))
-		{
-			result.notes.emplace_back("libfiles encodes AVIF from bgrx8, bgra8, rgbx16 or rgba16 pixels only");
-			return result;
-		}
+			return {error::unsupported, "libfiles encodes AVIF from bgrx8, bgra8, rgbx16 or rgba16 pixels only"};
 
-		const auto pixel_bytes = is_wide(image.format) ? std::size_t{8} : std::size_t{4};
-		constexpr auto max_side = static_cast<std::uint32_t>(std::numeric_limits<int>::max());
+		if (!image.valid()) return {error::invalid_argument, "the image has no pixels to encode"};
 
-		if (!image.pixels || image.width == 0 || image.height == 0 || image.width > max_side ||
-		    image.height > max_side || image.stride < pixel_bytes * image.width)
-		{
-			result.notes.emplace_back("the image has no pixels to encode");
-			return result;
-		}
-
+		encoded out;
 		const auto alpha = image.format == pixel_format::bgra8 || image.format == pixel_format::rgba16;
-		const auto turn = orientation >= 1 && orientation <= 8 ? orientation : std::uint16_t{1};
+		const auto turn = detail::orientation_of(image);
 		const auto bits = options.bit_depth == 12 ? 12 : 10;
 		const auto with_gain_map = options.gain_map.has_value() && !metadata.hdr;
 		if (options.gain_map && metadata.hdr)
-			result.notes.emplace_back("an HDR picture's signal is written without the gain map given with it");
+			out.notes.emplace_back("an HDR picture's signal is written without the gain map given with it");
 
 		try
 		{
@@ -385,8 +373,7 @@ namespace libfiles
 			    heif_context_get_encoder_for_format(context.get(), heif_compression_AV1, &raw_encoder).code !=
 			        heif_error_Ok)
 			{
-				result.notes.emplace_back("libheif has no AV1 encoder");
-				return result;
+				return {error::unsupported, "libheif has no AV1 encoder"};
 			}
 
 			const std::unique_ptr<heif_encoder, encoder_release> encoder(raw_encoder);
@@ -404,17 +391,17 @@ namespace libfiles
 
 			if (!configured)
 			{
-				result.notes.emplace_back("libheif's AV1 encoder refused its settings");
-				return result;
+				out.notes.emplace_back("libheif's AV1 encoder refused its settings");
+				return {error::codec_failed, joined(out.notes)};
 			}
 
-			std::string error;
-			const image_ptr picture(to_heif_image(image, alpha, bits, error));
+			std::string why;
+			const image_ptr picture(to_heif_image(image, alpha, bits, why));
 
 			if (!picture)
 			{
-				result.notes.push_back(error);
-				return result;
+				out.notes.push_back(why);
+				return {error::codec_failed, joined(out.notes)};
 			}
 
 			const std::unique_ptr<heif_encoding_options, options_free> encoding(heif_encoding_options_alloc());
@@ -426,8 +413,8 @@ namespace libfiles
 				// The description says what the pixels are, in place of a profile.
 				if (!nclx)
 				{
-					result.notes.emplace_back("libheif could not describe the HDR picture");
-					return result;
+					out.notes.emplace_back("libheif could not describe the HDR picture");
+					return {error::codec_failed, joined(out.notes)};
 				}
 
 				describe_hdr(picture.get(), *nclx, *metadata.hdr, options.lossless);
@@ -439,7 +426,7 @@ namespace libfiles
 				    heif_image_set_raw_color_profile(picture.get(), "prof", metadata.icc.data(), metadata.icc.size())
 				            .code != heif_error_Ok)
 				{
-					result.notes.emplace_back("libheif refused the ICC profile, so the image is written as sRGB");
+					out.notes.emplace_back("libheif refused the ICC profile, so the image is written as sRGB");
 				}
 
 				// Lossless is RGB itself: an identity matrix, which turns no sample into another.
@@ -460,9 +447,9 @@ namespace libfiles
 
 			if (encoded_image.code != heif_error_Ok)
 			{
-				result.notes.push_back(std::format("libheif could not encode the image: {}",
-				                                   encoded_image.message ? encoded_image.message : ""));
-				return result;
+				out.notes.push_back(std::format("libheif could not encode the image: {}",
+				                                encoded_image.message ? encoded_image.message : ""));
+				return {error::codec_failed, joined(out.notes)};
 			}
 
 			if (!metadata.exif.empty())
@@ -474,7 +461,7 @@ namespace libfiles
 				                                   static_cast<int>(exif.size()))
 				            .code != heif_error_Ok)
 				{
-					result.notes.emplace_back("libheif refused the EXIF, which is left out");
+					out.notes.emplace_back("libheif refused the EXIF, which is left out");
 				}
 			}
 
@@ -484,11 +471,11 @@ namespace libfiles
 			                                   static_cast<int>(metadata.xmp.size()))
 			             .code != heif_error_Ok))
 			{
-				result.notes.emplace_back("libheif refused the XMP, which is left out");
+				out.notes.emplace_back("libheif refused the XMP, which is left out");
 			}
 
 			const auto gain_map = with_gain_map ? add_gain_map(context.get(), encoder.get(), handle.get(),
-			                                                   *options.gain_map, image, turn, result.notes)
+			                                                   *options.gain_map, image, turn, out.notes)
 			                                    : std::nullopt;
 
 			heif_writer writer{};
@@ -501,24 +488,27 @@ namespace libfiles
 				return heif_error{heif_error_Ok, heif_suberror_Unspecified, ""};
 			};
 
-			if (heif_context_write(context.get(), &writer, &result.data).code != heif_error_Ok)
+			if (heif_context_write(context.get(), &writer, &out.data).code != heif_error_Ok)
 			{
-				result.data.clear();
-				result.notes.emplace_back("libheif could not write the AVIF");
+				out.data.clear();
+				out.notes.emplace_back("libheif could not write the AVIF");
 			}
 			else if (gain_map)
 			{
-				result.data = detail::heif::finish_gain_map(result.data, gain_map->tone_map, gain_map->image);
+				out.data = detail::heif::finish_gain_map(out.data, gain_map->tone_map, gain_map->image);
 			}
+		}
+		catch (const std::bad_alloc&)
+		{
+			return {error::resource_limit, "not enough memory to encode the AVIF"};
 		}
 		catch (const std::exception& e)
 		{
-			// Out of memory, most likely, for the picture or the output; or a file libheif wrote that the gain map
-			// could not be finished in.
-			result.data.clear();
-			result.notes.push_back(std::format("the AVIF could not be encoded: {}", e.what()));
+			// A file libheif wrote that the gain map could not be finished in.
+			return {error::codec_failed, std::format("the AVIF could not be encoded: {}", e.what())};
 		}
 
-		return result;
+		if (out.data.empty()) return {error::codec_failed, joined(out.notes)};
+		return out;
 	}
 }

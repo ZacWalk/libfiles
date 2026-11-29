@@ -46,8 +46,9 @@ if(LIBFILES_TIFF)
     include(cmake/tiff.cmake)
 endif()
 
-add_library(libfiles STATIC
-    include/libfiles/commodore.h
+# libfiles' own sources. src/CMakeLists.txt makes the target from them, in a directory scope of its own, so that MSVC
+# compiles them with /EHs rather than the /EHsc everything else here takes; the rest of the target is set out below.
+set(_lf_sources
     include/libfiles/decode.h
     include/libfiles/document.h
     include/libfiles/encode.h
@@ -58,15 +59,16 @@ add_library(libfiles STATIC
     include/libfiles/identify.h
     include/libfiles/iptc.h
     include/libfiles/media.h
+    include/libfiles/pixels.h
     include/libfiles/properties.h
     include/libfiles/reader.h
+    include/libfiles/result.h
     include/libfiles/scan.h
     include/libfiles/stream.h
     include/libfiles/types.h
     include/libfiles/write.h
     include/libfiles/xmp.h
     src/bmff_internal.h
-    src/commodore.cpp
     src/date_internal.h
     src/dates.cpp
     src/decode.cpp
@@ -108,8 +110,11 @@ add_library(libfiles STATIC
     src/photoshop_internal.h
     src/photo_internal.h
     src/photo_values.cpp
+    src/pixels.cpp
+    src/pixels_internal.h
     src/properties.cpp
     src/reader.cpp
+    src/result.cpp
     src/riff_internal.h
     src/scan.cpp
     src/scan_gif_bmp.cpp
@@ -173,10 +178,19 @@ add_library(libfiles STATIC
     src/xmp_xml.cpp
     src/zlib.cpp
 )
+list(TRANSFORM _lf_sources PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+add_subdirectory(src)
 add_library(libfiles::libfiles ALIAS libfiles)
 
+# libfiles/version.h, from the project's version and the codec options, beside the public headers.
+foreach(_lf_codec JPEG PNG WEBP HEIF JXL RAW GIF TIFF)
+    set(LIBFILES_HAS_${_lf_codec} ${LIBFILES_${_lf_codec}})
+endforeach()
+configure_file(cmake/version.h.in "${CMAKE_CURRENT_BINARY_DIR}/include/libfiles/version.h" @ONLY)
+target_sources(libfiles PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/include/libfiles/version.h")
+
 target_compile_features(libfiles PUBLIC cxx_std_20)
-target_include_directories(libfiles PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_include_directories(libfiles PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}/include")
 
 if(LIBFILES_JPEG)
     target_sources(libfiles PRIVATE src/decode_jpeg.cpp src/encode_jpeg.cpp)
@@ -229,11 +243,11 @@ endif()
 # files.lib on Windows and libfiles.a elsewhere, rather than liblibfiles.a.
 set_target_properties(libfiles PROPERTIES OUTPUT_NAME files)
 
-# /EHsc is stated, not inherited: libfiles throws and catches, and a consumer's CMAKE_CXX_FLAGS may not
-# carry CMake's default - ImageWalker's build trees have been seen with it empty - which would leave
-# libfiles' frames without unwinding.
+# The exception model is stated, not inherited: libfiles throws and catches, and a consumer's CMAKE_CXX_FLAGS may not
+# carry CMake's default - ImageWalker's build trees have been seen with it empty - which would leave libfiles' frames
+# without unwinding. It is /EHs, for the reason src/CMakeLists.txt gives.
 if(MSVC)
-    target_compile_options(libfiles PRIVATE /EHsc /W4 /permissive- /utf-8)
+    target_compile_options(libfiles PRIVATE /EHs /W4 /permissive- /utf-8)
 else()
     target_compile_options(libfiles PRIVATE -Wall -Wextra -Wpedantic)
 endif()
@@ -248,7 +262,6 @@ if(PROJECT_IS_TOP_LEVEL)
         tests/codec_tests.cpp
         tests/av_write_tests.cpp
         tests/builders.h
-        tests/commodore_tests.cpp
         tests/decode_tests.cpp
         tests/document_tests.cpp
         tests/document_encode_tests.cpp

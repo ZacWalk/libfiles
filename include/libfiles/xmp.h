@@ -5,13 +5,20 @@
 // Purpose: The XMP data model - parse, query, edit, iterate and serialize XMP packets. It behaves
 // as Adobe's XMP Toolkit (XMPCore) does for the surface image and media applications use: the same
 // recovery from malformed packets, the same alias table, the same touch-ups of legacy forms, and
-// the same rules for localized text and arrays.
+// the same rules for localized text and arrays. Where the toolkit throws, this answers: a query or an
+// edit is false, the reason kept in the packet's status(), and serialize says why in its result.
+// Nothing here throws, but for allocation failure.
+//
+// Threads: a meta is one packet, used by one thread at a time - its queries too, which keep a failure in
+// its status; different packets are used on different threads at once. The namespace table they share is
+// safe from any thread.
 
 #pragma once
 
+#include "libfiles/result.h"
+
 #include <cstdint>
 #include <memory>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -116,16 +123,6 @@ namespace libfiles::xmp
 	constexpr bool is_schema(const option_bits o) { return (o & schema_node) != 0; }
 	// clang-format on
 
-	// Misuse of the data model - a value for an array, an index of zero, an unregistered namespace -
-	// throws this, as the toolkit does. Parsing keeps whatever precedes a malformed packet's first fault
-	// rather than throwing, except for a packet the toolkit rejects whole - an alias to x-default that
-	// carries its own language - which throws this and leaves the meta empty.
-	class error : public std::runtime_error
-	{
-	public:
-		using std::runtime_error::runtime_error;
-	};
-
 	// One node of the tree, as iteration reports it.
 	struct property_info
 	{
@@ -166,18 +163,30 @@ namespace libfiles::xmp
 		// Replaces the content with the packet in `text`, which may be UTF-8, UTF-16 or UTF-32, with or
 		// without a byte-order mark or packet wrapper. A malformed packet is not an error: whatever
 		// precedes the first fault is kept, as the toolkit keeps it. Text with no rdf:RDF element
-		// leaves the object empty.
-		void parse(std::string_view text);
+		// leaves the object empty. False only for a packet the toolkit rejects whole - an alias to
+		// x-default that carries its own language - which leaves the meta empty and status() malformed, so
+		// the packet's emptiness is never mistaken for the file's and written over it.
+		bool parse(std::string_view text);
 
 		bool empty() const;
+		// Empties the packet, and its status.
 		void clear();
+
+		// The first failure since the packet was made, parsed or cleared - each call where the toolkit would
+		// have thrown: a parse that rejected the packet whole, a query whose path cannot name a property, an
+		// edit that could not be made. A caller that reads and edits a packet checks once, after them all; and
+		// serialize, and plan_update (write.h), refuse a packet whose status is a failure.
+		result<void> status() const;
 
 		// The value of rdf:about, which names the resource the packet describes.
 		const std::string& about() const;
 
 		// Paths name a top-level property in `schema` and may continue into it: "creator[2]",
 		// "title[?xml:lang='x-default']", "Flash/exif:Fired", "subject[last()]". A top-level alias
-		// such as tiff:Artist resolves to its actual property, dc:creator[1].
+		// such as tiff:Artist resolves to its actual property, dc:creator[1]. A query is false - or counts
+		// none - where the property is not there; and where the path cannot name one - malformed, in a
+		// namespace never registered, or into a form the property does not have - when the reason is kept
+		// in status() too, as an edit's is.
 		bool get_property(std::string_view schema, std::string_view path, std::string* value = nullptr,
 		                  option_bits* options = nullptr) const;
 		bool exists(std::string_view schema, std::string_view path) const;
@@ -195,34 +204,46 @@ namespace libfiles::xmp
 		                        std::string_view specific_lang, std::string* actual_lang, std::string* value,
 		                        option_bits* options = nullptr) const;
 
-		void set_property(std::string_view schema, std::string_view path, std::string_view value,
+		// An edit is true where it was made. False where the toolkit would throw - a malformed path, an
+		// unregistered namespace, options that contradict each other, or a property of another form than the edit
+		// needs, as a dc:title stored as plain text rather than an alt-text array - with the reason kept in
+		// status() when it is the first failure, and the packet otherwise as the toolkit leaves it.
+		bool set_property(std::string_view schema, std::string_view path, std::string_view value,
 		                  option_bits options = 0);
 		// Creates, or empties, an array or struct.
-		void set_composite(std::string_view schema, std::string_view path, option_bits options);
-		void set_property_int(std::string_view schema, std::string_view path, std::int32_t value,
+		bool set_composite(std::string_view schema, std::string_view path, option_bits options);
+		bool set_property_int(std::string_view schema, std::string_view path, std::int32_t value,
 		                      option_bits options = 0);
-		void set_localized_text(std::string_view schema, std::string_view array, std::string_view generic_lang,
+		bool set_localized_text(std::string_view schema, std::string_view array, std::string_view generic_lang,
 		                        std::string_view specific_lang, std::string_view value);
-		void append_array_item(std::string_view schema, std::string_view array, option_bits array_options,
+		bool append_array_item(std::string_view schema, std::string_view array, option_bits array_options,
 		                       std::string_view value, option_bits item_options = 0);
-		void delete_property(std::string_view schema, std::string_view path);
+		bool delete_property(std::string_view schema, std::string_view path);
 
 		// Every node in document order: each schema, then each property followed by its qualifiers
 		// and then its children.
 		std::vector<property_info> properties() const;
 
-		std::string serialize(const serialize_options& options = {}) const;
+		// Fails as status() does where that is a failure, so what a rejected parse or a failed call left is never
+		// written as though it were the whole packet; and, as the toolkit throws, for a tree RDF cannot say -
+		// malformed - options that contradict each other - invalid_argument - and a packet that does not fit the
+		// exact length asked - too_large.
+		result<std::string> serialize(const serialize_options& options = {}) const;
 
 		const detail::node& tree() const { return *_tree; }
 		detail::node& tree() { return *_tree; }
 
 	private:
 		std::unique_ptr<detail::node> _tree;
+		mutable result<void> _status;
+
+		bool failed(libfiles::error kind, const char* what) const;
 	};
 
 	// The namespace table is shared by every meta object, as the toolkit's is. Registering a URI that
 	// is already known returns its existing prefix; a prefix already taken by another URI is made
-	// unique with a numeric suffix. Prefixes are returned with their trailing colon.
+	// unique with a numeric suffix. Prefixes are returned with their trailing colon; empty for an empty
+	// URI or a prefix that is not an XML name.
 	std::string register_namespace(std::string_view uri, std::string_view suggested_prefix);
 	bool namespace_prefix(std::string_view uri, std::string* prefix);
 	bool namespace_uri(std::string_view prefix, std::string* uri);

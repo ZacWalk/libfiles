@@ -29,16 +29,33 @@ namespace libfiles
 			       static_cast<std::uint32_t>(static_cast<std::uint8_t>(s[3])) << 24;
 		}
 
-		bool is_transport_stream(const std::span<const std::uint8_t> head, const std::size_t first,
-		                         const std::size_t packet)
+		bool is_packet_run(const std::span<const std::uint8_t> head, const std::size_t first, const std::size_t packet,
+		                   const std::size_t packets)
 		{
-			for (auto i = 0; i < 3; ++i)
+			for (std::size_t i = 0; i < packets; ++i)
 			{
-				const auto at = first + static_cast<std::size_t>(i) * packet;
+				const auto at = first + i * packet;
 				if (at >= head.size() || head[at] != 0x47) return false;
 			}
 
 			return true;
+		}
+
+		// A transport stream is a run of fixed-size packets, each opening with the 0x47 sync byte: 188 bytes broadcast,
+		// 192 with an M2TS arrival time before each, 204 with Reed-Solomon parity after. One from its first packet shows
+		// itself in three; one a partial capture or a recorder's dump began mid-packet is found anywhere in its first
+		// packet, by four packet starts in a row, which tell it from a file that happens to hold a 'G'.
+		bool is_transport_stream(const std::span<const std::uint8_t> head)
+		{
+			if (is_packet_run(head, 0, 188, 3) || is_packet_run(head, 4, 192, 3) || is_packet_run(head, 0, 204, 3))
+				return true;
+
+			constexpr std::size_t packet_sizes[] = {188, 192, 204};
+			for (std::size_t start = 1; start < 204; ++start)
+				for (const auto packet : packet_sizes)
+					if (is_packet_run(head, start, packet, 4)) return true;
+
+			return false;
 		}
 	}
 
@@ -68,7 +85,7 @@ namespace libfiles
 		if (detail::is_flv(head)) return media_format::flv;
 		if (detail::is_iso_media(head)) return media_format::mp4;
 		if (head[0] == 0 && head[1] == 0 && head[2] == 1 && head[3] == 0xBA) return media_format::mpeg_ps;
-		if (is_transport_stream(head, 0, 188) || is_transport_stream(head, 4, 192)) return media_format::mpeg_ts;
+		if (is_transport_stream(head)) return media_format::mpeg_ts;
 		if (detail::is_mpeg_audio(head)) return media_format::mpeg_audio;
 		return media_format::unknown;
 	}
@@ -91,6 +108,7 @@ namespace libfiles
 
 		if (r.size() < 16)
 		{
+			result.error_code = error::truncated;
 			result.error = "the file is too short to be audio or video";
 			return result;
 		}
@@ -102,7 +120,7 @@ namespace libfiles
 		{
 			// One identification for the scan, read_packet and plan_update: a leading ID3v2 tag says nothing of
 			// what follows it, and FLAC is sometimes tagged that way too.
-			format = info(identify(r)).media;
+			format = info(detail::identify_reader(r)).media;
 			result.format = format;
 
 			std::uint8_t head[detail::id3_header_size];
@@ -130,16 +148,27 @@ namespace libfiles
 			case media_format::flv: detail::scan_flv_media(r, intent, result); break;
 			case media_format::mpeg_ts: detail::scan_mpeg_ts_media(r, intent, result); break;
 			case media_format::mpeg_ps: detail::scan_mpeg_ps_media(r, intent, result); break;
-			case media_format::unknown: result.error = "the file is not audio or video libfiles reads"; return result;
+			case media_format::unknown:
+				result.error_code = error::unsupported;
+				result.error = "the file is not audio or video libfiles reads";
+				return result;
 			}
 
 			detail::finish_media_scan(result, r.size());
 			result.success = true;
 		}
-		catch (const std::exception& e)
+		catch (const read_error& e)
 		{
 			result = {};
 			result.format = format;
+			result.error_code = e.code;
+			result.error = e.what();
+		}
+		catch (const detail::format_error& e)
+		{
+			result = {};
+			result.format = format;
+			result.error_code = error::malformed;
 			result.error = e.what();
 		}
 
