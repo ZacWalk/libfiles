@@ -388,8 +388,8 @@ namespace libfiles::xmp::detail
 					return;
 				}
 
-				const auto all_text = std::all_of(xml.content.begin(), xml.content.end(),
-				                                  [](const auto& c) { return c->kind == xml_kind::text; });
+				const auto all_text = std::ranges::all_of(xml.content,
+				                                          [](const auto& c) { return c->kind == xml_kind::text; });
 
 				if (all_text)
 				{

@@ -921,7 +921,7 @@ TEST("exif written fresh is laid out as libexif lays out a new block")
 	CHECK_EQ(b.size(), expected.size() + 24u + 6u);
 	CHECK(b[8] == 7);
 	const bytes make_tag = {0x0f, 0x01};
-	const auto make = std::search(b.begin(), b.end(), make_tag.begin(), make_tag.end());
+	const auto make = std::ranges::search(b, make_tag).begin();
 	CHECK(make != b.end() && std::equal(make + 8, make + 12, bytes{'L', 'G', 0, 0}.begin()));
 }
 
@@ -967,7 +967,7 @@ namespace
 		const auto at = static_cast<std::uint32_t>(b.size() - 16);
 		b = build(at);
 		const bytes jpeg = {0xff, 0xd8, 0xff, 0xd9};
-		std::copy(jpeg.begin(), jpeg.end(), b.begin() + at);
+		std::ranges::copy(jpeg, b.begin() + at);
 		return b;
 	}
 
@@ -1015,7 +1015,7 @@ namespace
 		bytes pattern;
 		for (const auto& part : {t.u16(1), t.u16(1), t.u16(3), t.u32(7)})
 			pattern.insert(pattern.end(), part.begin(), part.end());
-		const auto found = std::search(b.begin(), b.end(), pattern.begin(), pattern.end());
+		const auto found = std::ranges::search(b, pattern).begin();
 		return build(static_cast<std::uint32_t>(found - b.begin()) + 18);
 	}
 }

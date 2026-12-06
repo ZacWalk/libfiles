@@ -23,7 +23,7 @@
 # architectures, and x86 without NASM - cmake/dav1d/generic/config.h builds its C alone.
 
 include_guard(GLOBAL)
-include("${CMAKE_CURRENT_LIST_DIR}/../.dd/dependencies.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/dependencies.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/arch.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/nasm.cmake")
 
@@ -68,7 +68,7 @@ set(_lf_dav1d_x86
     src/x86/looprestoration16_avx512.asm src/x86/looprestoration16_sse.asm
     src/x86/looprestoration_avx2.asm src/x86/looprestoration_avx512.asm src/x86/looprestoration_sse.asm
     src/x86/mc16_avx2.asm src/x86/mc16_avx512.asm src/x86/mc16_sse.asm src/x86/mc_avx2.asm
-    src/x86/mc_avx512.asm src/x86/mc_sse.asm src/x86/msac.asm src/x86/pal.asm src/x86/refmvs.asm)
+    src/x86/mc_avx512.asm     src/x86/mc_sse.asm src/x86/msac.asm src/x86/pal.asm src/x86/refmvs.asm src/x86/lf_mask.asm)
 list(TRANSFORM _lf_dav1d_x86 PREPEND "${_lf_dav1d_src}/")
 
 set(_lf_dav1d_templates
@@ -78,7 +78,8 @@ list(TRANSFORM _lf_dav1d_templates PREPEND "${_lf_dav1d_cmake}/")
 # What dav1d's meson.build builds for aarch64 at 8 and 16 bits. The other .S files beside these are
 # included by them.
 set(_lf_dav1d_aarch64
-    src/arm/cpu.c src/arm/64/itx.S src/arm/64/looprestoration_common.S src/arm/64/msac.S src/arm/64/refmvs.S
+    src/arm/cpu.c src/arm/64/itx.S src/arm/64/lf_mask.S src/arm/64/looprestoration_common.S
+    src/arm/64/msac.S src/arm/64/refmvs.S
     src/arm/64/cdef.S src/arm/64/filmgrain.S src/arm/64/ipred.S src/arm/64/loopfilter.S
     src/arm/64/looprestoration.S src/arm/64/mc.S src/arm/64/mc_dotprod.S src/arm/64/cdef16.S
     src/arm/64/filmgrain16.S src/arm/64/ipred16.S src/arm/64/itx16.S src/arm/64/loopfilter16.S

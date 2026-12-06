@@ -19,12 +19,19 @@
 #include "libfiles/xmp.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cstdarg>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
+
+#ifdef LIBFILES_TIFF
+#include <tiffio.h>
+#endif
 
 namespace
 {
@@ -433,7 +440,7 @@ TEST("native TIFF metadata does not invent identity-only EXIF")
 		options.pixels = false;
 		libfiles::decoded_document decoded;
 		CHECK(libfiles::decode_document(input, libfiles::image_format::tiff, decoded, options).success);
-		const auto exif = std::find_if(decoded.metadata.begin(), decoded.metadata.end(), [](const auto& value)
+		const auto exif = std::ranges::find_if(decoded.metadata, [](const auto& value)
 		{ return value.kind == libfiles::document_metadata::exif; });
 		CHECK((exif != decoded.metadata.end()) == (variant != 0));
 		if (exif != decoded.metadata.end())
@@ -607,6 +614,65 @@ TEST("native TIFF encoder keeps every packed and alpha storage's displayed pixel
 	}
 }
 #endif
+
+TEST("native TIFF encoder uses per-handle error handlers and supports concurrent encoding")
+{
+	static std::atomic<int> global_calls{0};
+	global_calls.store(0);
+	const auto sentinel = [](const char*, const char*, va_list)
+	{
+		global_calls.fetch_add(1);
+	};
+	const auto previous_error = TIFFSetErrorHandler(sentinel);
+	const auto previous_warning = TIFFSetWarningHandler(sentinel);
+	struct restore_handlers
+	{
+		TIFFErrorHandler error;
+		TIFFErrorHandler warning;
+		~restore_handlers()
+		{
+			TIFFSetErrorHandler(error);
+			TIFFSetWarningHandler(warning);
+		}
+	} restore{previous_error, previous_warning};
+
+	// Trigger a libtiff allocation error via MaxSingleMemAlloc on both the document and row paths.
+	libfiles::document_encode_options tiny_budget;
+	tiny_budget.maximum_working_bytes = 64;
+
+	const auto doc_source = rgb_document(8, 8);
+	const auto doc_failed = libfiles::encode_document(doc_source, libfiles::image_format::tiff, tiny_budget);
+	CHECK(!doc_failed.success);
+	CHECK(!doc_failed.error.empty());
+	CHECK(!doc_failed.error.contains("could not create TIFF writer"));
+
+	std::vector<std::uint8_t> bgrx(8 * 8 * 4, 0x7Fu);
+	const auto row_view = test_build::view_of(bgrx.data(), 8 * 4, 8, 8, libfiles::pixel_format::bgrx8);
+	const auto row_failed = libfiles::encode_document(row_view, libfiles::image_format::tiff, {}, {}, tiny_budget);
+	CHECK(!row_failed.success);
+	CHECK(!row_failed.error.empty());
+	CHECK(!row_failed.error.contains("could not create TIFF writer"));
+
+	// Concurrent TIFF encodes across threads should all succeed without touching global handlers.
+	std::atomic<bool> all_ok{true};
+	std::vector<std::thread> workers;
+	workers.reserve(4);
+	for (int i = 0; i < 4; ++i)
+	{
+		workers.emplace_back([&, i]
+		{
+			const auto source = rgb_document(16 + static_cast<std::uint32_t>(i), 12);
+			for (int n = 0; n < 4; ++n)
+			{
+				const auto encoded = libfiles::encode_document(source, libfiles::image_format::tiff);
+				if (!encoded.success || encoded.data.empty()) all_ok.store(false);
+			}
+		});
+	}
+	for (auto& worker : workers) worker.join();
+	CHECK(all_ok.load());
+	CHECK_EQ(global_calls.load(), 0);
+}
 #endif
 
 #ifdef LIBFILES_JPEG

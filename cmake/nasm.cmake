@@ -4,7 +4,7 @@
 # CMAKE_ASM_NASM_COMPILER_LOADED says whether there is one. Included by each recipe that assembles.
 
 include_guard(GLOBAL)
-include("${CMAKE_CURRENT_LIST_DIR}/../.dd/dependencies.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/dependencies.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/arch.cmake")
 
 if(_lf_x86 AND NOT CMAKE_ASM_NASM_COMPILER_LOADED)

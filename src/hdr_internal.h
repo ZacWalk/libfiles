@@ -27,7 +27,10 @@ namespace libfiles::detail
 	// The HDR transfer an H.273 transfer-characteristics code point names: PQ (16) or HLG (18).
 	std::optional<hdr_transfer> hdr_transfer_of(int transfer_characteristics);
 	// The H.273 transfer-characteristics code point of an HDR transfer.
-	int code_point_of(hdr_transfer transfer);
+	inline constexpr int code_point_of(const hdr_transfer transfer) noexcept
+	{
+		return transfer == hdr_transfer::hlg ? 18 : 16;
+	}
 
 	// H.273's code points as the structure listings name them - "BT.2020 primaries", "PQ transfer (HDR)",
 	// "BT.2020 non-constant luminance matrix" - and a code point they do not name by its number, so a listing says

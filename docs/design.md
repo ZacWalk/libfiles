@@ -237,7 +237,7 @@ too, so it has one copy of each:
 | Option | Builds | Targets |
 |---|---|---|
 | `LIBFILES_JPEG` | libjpeg-turbo | `libfiles::jpeg` |
-| `LIBFILES_PNG` | libpng, zlib-ng | `libfiles::png`, `libfiles::zlib` |
+| `LIBFILES_PNG` | libpng, zlib-ng | `libfiles::png` (`encode_png`), `libfiles::libpng`, `libfiles::zlib` |
 | `LIBFILES_WEBP` | libwebp | `libfiles::webp` |
 | `LIBFILES_HEIF` | libheif, libde265, dav1d, libaom | `libfiles::heif`, `libfiles::de265`, `libfiles::dav1d`, `libfiles::aom` |
 | `LIBFILES_JXL` | libjxl, Highway, Brotli, skcms | `libfiles::jxl`, `libfiles::highway`, `libfiles::brotli`, `libfiles::skcms` |
@@ -307,7 +307,9 @@ too, so it has one copy of each:
   Toolkit, so libfiles builds [src/dng_xmp_sdk.cpp](../src/dng_xmp_sdk.cpp) in
   its place, over its own XMP data model. The SDK's `RawEnvironment.h` is in
   `cmake/dng/`; the archive's copies of libjpeg, libjxl and the toolkit are not
-  built.
+  built. On MSVC the recipe includes the image writer's tag definitions before
+  compiling the preview implementation, whose inline constructor owns those
+  tags; the fetched SDK stays unmodified.
 - **giflib and libtiff** serve native documents. libtiff links the shared
   zlib-ng; its JPEG, old-JPEG, WebP, Zstandard, LZMA, JBIG, LERC and libdeflate
   codecs are off.

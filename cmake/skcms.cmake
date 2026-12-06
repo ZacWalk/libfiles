@@ -10,7 +10,7 @@
 # told what it is for.
 
 include_guard(GLOBAL)
-include("${CMAKE_CURRENT_LIST_DIR}/../.dd/dependencies.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/dependencies.cmake")
 
 dd_dependency_arguments("${CMAKE_CURRENT_LIST_DIR}/dd-dependencies.json" skcms _lf_skcms_acquisition)
 FetchContent_Declare(skcms ${_lf_skcms_acquisition} SOURCE_SUBDIR "no-cmake-project")

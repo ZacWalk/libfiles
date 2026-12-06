@@ -168,7 +168,7 @@ namespace libfiles
 				}
 				else
 				{
-					std::copy(e.value.begin(), e.value.end(), out.begin() + static_cast<std::ptrdiff_t>(at + 8));
+					std::ranges::copy(e.value, out.begin() + static_cast<std::ptrdiff_t>(at + 8));
 				}
 
 				at += 12;

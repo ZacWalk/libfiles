@@ -383,7 +383,7 @@ namespace libfiles::xmp::detail
 			void run()
 			{
 				// A UTF-8 byte-order mark is not content.
-				if (_text.substr(0, 3) == "\xEF\xBB\xBF") _pos = 3;
+				if (_text.starts_with("\xEF\xBB\xBF")) _pos = 3;
 
 				if (!prolog()) return;
 				if (!root_and_content()) return;
@@ -977,7 +977,7 @@ namespace libfiles::xmp::detail
 						const auto next = _text.find_first_of("<&", _pos);
 						const auto run = _text.substr(_pos, next == std::string_view::npos ? std::string_view::npos
 						                                                                   : next - _pos);
-						if (run.find("]]>") != std::string_view::npos) return fail_with_text();
+						if (run.contains("]]>")) return fail_with_text();
 						append_text(run);
 						_pos += run.size();
 					}

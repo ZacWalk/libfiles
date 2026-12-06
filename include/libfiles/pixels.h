@@ -5,10 +5,11 @@
 // Purpose: Pixels in memory - how they lie, memory a decoder writes, and a view of pixels a caller holds, which the
 // encoders and the colour conversions read.
 //
-// The view is the one libmug's image_view is: the same members in the same order and of the same types - the format
-// and orientation each library's own, numbered alike - so a picture libfiles decoded is handed to libmug, or any
-// surface that hands out a view of that shape to libfiles, by copying its members, casting the format and
-// orientation.
+// libfiles::image_view, libmug::image_view and libdesktop::core::surface_view share the same leading member names and
+// enum numbering (format and orientation), so conversion between them is member-wise only - copying each member and
+// casting format and orientation - never reinterpret_cast or binary layout punning: orientation differs in width
+// (std::uint16_t here vs std::uint8_t enum in libmug and libdesktop), and surface_view adds trailing planar colour
+// fields.
 
 #pragma once
 
@@ -64,6 +65,11 @@ namespace libfiles
 	// Pixels a caller holds, read and never written: height rows of width pixels, stride bytes apart, as stored -
 	// not turned by their orientation. What the encoders and the colour conversions read, and what decode() writes
 	// seen whole. A view borrows: libfiles reads its pixels during a call and keeps nothing of them after it returns.
+	//
+	// Convert between libfiles::image_view, libmug::image_view and libdesktop::core::surface_view member-wise only
+	// (copying each field and casting format and orientation). Never reinterpret_cast or pun binary layout across
+	// them: orientation is std::uint16_t here and a std::uint8_t enum in libmug and libdesktop, and surface_view
+	// carries additional trailing fields.
 	struct image_view
 	{
 		const std::uint8_t* pixels = nullptr;
@@ -72,7 +78,8 @@ namespace libfiles
 		int width = 0;
 		int height = 0;
 		pixel_format format = pixel_format::bgrx8;
-		// nv12: limited-range BT.601, 16 to 235 for luma, rather than full range.
+		// nv12 (and gray8 in libmug): samples coded at video limited range (16 to 235 for luma, BT.601 for nv12)
+		// rather than full range (0 to 255). libfiles' own gray8 encoders write stored bytes as full range.
 		bool limited_range = false;
 		// How the stored pixels are shown, 1 to 8 as EXIF numbers it - what decode() reads as frame_info's
 		// orientation, and what an encoder writes as the file's, as encode.h says of each.

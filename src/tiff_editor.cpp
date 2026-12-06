@@ -342,7 +342,7 @@ namespace libfiles::detail
 
 				if (e.value.size() <= 4)
 				{
-					std::copy(e.value.begin(), e.value.end(), field.begin());
+					std::ranges::copy(e.value, field.begin());
 				}
 				else
 				{
@@ -378,7 +378,7 @@ namespace libfiles::detail
 
 					bytes encoded;
 					put32(encoded, static_cast<std::uint32_t>(*at));
-					std::copy(encoded.begin(), encoded.end(), field.begin());
+					std::ranges::copy(encoded, field.begin());
 				}
 
 				fields[tag] = field;

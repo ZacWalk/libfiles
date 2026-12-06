@@ -253,8 +253,8 @@ namespace libfiles
 				if (s.marker == app1 && begins(s.payload, xmp_identifier))
 				{
 					const auto text = text_of(s.payload);
-					schemes.adobe = schemes.adobe || text.find(hdrgm_ns) != std::string_view::npos;
-					schemes.apple = schemes.apple || text.find(apple_gain_map_type) != std::string_view::npos;
+					schemes.adobe = schemes.adobe || text.contains(hdrgm_ns);
+					schemes.apple = schemes.apple || text.contains(apple_gain_map_type);
 				}
 				else if (s.marker == app2 && begins(s.payload, iso_gain_map_identifier) &&
 				         !is_iso_version_segment(s.payload))
@@ -322,13 +322,12 @@ namespace libfiles
 
 		bool may_signal_gain_map(const std::string_view packet) noexcept
 		{
-			return packet.find("hdr-gain-map") != std::string_view::npos ||
-			       packet.find("photos/1.0/container") != std::string_view::npos;
+			return packet.contains("hdr-gain-map") || packet.contains("photos/1.0/container");
 		}
 
 		bool signals_adobe_gain_map(const std::string_view packet) noexcept
 		{
-			return packet.find(hdrgm_ns) != std::string_view::npos;
+			return packet.contains(hdrgm_ns);
 		}
 
 		bool signal_gain_map(xmp::meta& primary, const std::optional<gain_map_signal>& gain_map)
@@ -716,7 +715,7 @@ namespace libfiles
 		{
 			if (s.marker != app1 || !begins(s.payload, xmp_identifier)) continue;
 			const auto packet = text_of(s.payload.subspan(xmp_identifier.size()));
-			if (packet.find(hdrgm_ns) == std::string_view::npos) continue;
+			if (!packet.contains(hdrgm_ns)) continue;
 
 			try
 			{

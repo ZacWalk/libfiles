@@ -1,6 +1,6 @@
 # Native TIFF storage, with ImageWalker's codec set and the one shared zlib.
 include_guard(GLOBAL)
-include("${CMAKE_CURRENT_LIST_DIR}/../.dd/dependencies.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/dependencies.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/zlib.cmake")
 if(NOT TARGET ZLIB::ZLIB)
     add_library(ZLIB::ZLIB ALIAS libfiles-zlib)

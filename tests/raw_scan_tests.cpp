@@ -7,6 +7,7 @@
 // a GPS position must meet, and LibRaw's flip read as an orientation.
 
 #include "test.h"
+#include "test_temp.h"
 
 #ifdef LIBFILES_RAW
 
@@ -186,9 +187,8 @@ TEST("Should hand back a raw file's JPEG thumbnail, and write a bitmap one to th
 
 TEST("Should not scan what LibRaw cannot open")
 {
-	const auto folder = std::filesystem::temp_directory_path() / "libfiles-raw-scan-tests";
-	std::filesystem::create_directories(folder);
-	const auto text = folder / "not-raw.dng";
+	const test_temp::temp_folder folder;
+	const auto text = folder.file("not-raw.dng");
 	std::ofstream(text, std::ios::binary) << "This is not a raw file, whatever its name says.";
 
 	thumbnail_sink sink;
@@ -196,8 +196,6 @@ TEST("Should not scan what LibRaw cannot open")
 	CHECK(!scanned.success && scanned.listing.empty() && scanned.width == 0);
 	CHECK(scanned.thumbnail_jpeg.empty() && !scanned.thumbnail.success);
 	CHECK_EQ(sink.calls, 0);
-
-	std::filesystem::remove_all(folder);
 }
 
 // Diffractor's SRC-022: a coordinate of zero is a position when the other has a fix.
@@ -363,3 +361,30 @@ TEST("Should scan a raw file read through a reader as it scans the file by its p
 }
 
 #endif
+
+TEST("Test temp folder creates a unique directory, sweeps stale runs and cleans up on destruction")
+{
+	std::filesystem::path created;
+	{
+		const test_temp::temp_folder outer;
+		created = outer.path();
+		CHECK(std::filesystem::is_directory(created));
+		CHECK(test_temp::is_run_folder_name(created.filename().string()));
+
+		const auto stale = created / "libfiles-test-1-2-3-0";
+		const auto fresh = created / "libfiles-test-1-2-3-1";
+		const auto unrelated = created / "unrelated-folder";
+		std::filesystem::create_directory(stale);
+		std::filesystem::create_directory(fresh);
+		std::filesystem::create_directory(unrelated);
+
+		const auto old_time = std::filesystem::file_time_type::clock::now() - std::chrono::hours(48);
+		std::filesystem::last_write_time(stale, old_time);
+
+		test_temp::sweep_stale_folders(created, std::chrono::hours(24));
+		CHECK(!std::filesystem::exists(stale));
+		CHECK(std::filesystem::exists(fresh));
+		CHECK(std::filesystem::exists(unrelated));
+	}
+	CHECK(!std::filesystem::exists(created));
+}

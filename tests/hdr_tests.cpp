@@ -130,10 +130,10 @@ TEST("A wide-gamut colour is fitted into BT.709 with its hue kept")
 
 			// A single primary's channel stays the strongest.
 			const std::array in{r, g, b};
-			const auto strongest = std::max_element(in.begin(), in.end()) - in.begin();
+			const auto strongest = std::ranges::max_element(in) - in.begin();
 			if (std::count(in.begin(), in.end(), in[strongest]) == 1)
 			{
-				CHECK(std::max_element(out.begin(), out.end()) - out.begin() == strongest);
+				CHECK(std::ranges::max_element(out) - out.begin() == strongest);
 			}
 		}
 	}

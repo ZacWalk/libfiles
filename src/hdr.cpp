@@ -255,11 +255,6 @@ namespace libfiles::detail
 		return {};
 	}
 
-	int code_point_of(const hdr_transfer transfer)
-	{
-		return transfer == hdr_transfer::hlg ? 18 : 16;
-	}
-
 	std::string colour_primaries_text(const int code)
 	{
 		switch (code)

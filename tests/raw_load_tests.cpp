@@ -12,6 +12,7 @@
 #ifdef LIBFILES_RAW
 
 #include "builders.h"
+#include "test_temp.h"
 #include "libfiles/raw.h"
 
 #define LIBRAW_NODLL 1
@@ -364,10 +365,9 @@ TEST("Should refuse a raw file the sink refuses at its declared size, before dev
 
 TEST("Should not load what LibRaw cannot open, nor a raw file cut short")
 {
-	const auto folder = std::filesystem::temp_directory_path() / "libfiles-raw-tests";
-	std::filesystem::create_directories(folder);
+	const test_temp::temp_folder folder;
 
-	const auto text = folder / "not-raw.dng";
+	const auto text = folder.file("not-raw.dng");
 	std::ofstream(text, std::ios::binary) << "This is not a raw file, whatever its name says.";
 	raw_sink text_sink;
 	const auto not_raw = libfiles::load_raw(text, text_sink, true);
@@ -376,14 +376,12 @@ TEST("Should not load what LibRaw cannot open, nor a raw file cut short")
 
 	std::ifstream in(sample("05_PGTM2_unsigned8.dng"), std::ios::binary);
 	const bytes whole{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-	const auto cut = folder / "cut.dng";
+	const auto cut = folder.file("cut.dng");
 	std::ofstream(cut, std::ios::binary)
 		.write(reinterpret_cast<const char*>(whole.data()), static_cast<std::streamsize>(whole.size() / 3));
 	raw_sink cut_sink;
 	const auto cut_result = libfiles::load_raw(cut, cut_sink, false);
 	CHECK(!cut_result.success);
-
-	std::filesystem::remove_all(folder);
 }
 
 TEST("Should not load a raw file whose stream fails part-way, as it does not load the file cut short there")

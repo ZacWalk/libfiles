@@ -15,7 +15,7 @@
 # serves.
 
 include_guard(GLOBAL)
-include("${CMAKE_CURRENT_LIST_DIR}/../.dd/dependencies.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/dependencies.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/arch.cmake")
 
 dd_dependency_arguments("${CMAKE_CURRENT_LIST_DIR}/dd-dependencies.json" zlib-ng _lf_zlib_acquisition)
@@ -139,9 +139,10 @@ if(_lf_x86 AND NOT MSVC)
     endforeach()
 endif()
 
-# The same for ARM64, with the flags zlib-ng's CMake gives GCC and Clang there: CRC32 is an extension to
-# ARMv8.0, so the source using it is built for armv8-a+crc, and the Neon ones for armv8-a+simd.
-if(_lf_arm64 AND NOT MSVC)
+# The same for ARM64, with the flags zlib-ng's CMake gives GCC and Clang on Linux: CRC32 is an extension to
+# ARMv8.0, so the source using it is built for armv8-a+crc, and the Neon ones for armv8-a+simd. AppleClang on
+# Apple Silicon already enables both in its baseline and rejects -march=armv8-a+... overrides.
+if(_lf_arm64 AND NOT MSVC AND NOT APPLE)
     foreach(_lf_source IN LISTS _lf_zlib_arm_sources)
         get_filename_component(_lf_name "${_lf_source}" NAME)
 

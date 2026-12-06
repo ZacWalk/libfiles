@@ -20,6 +20,7 @@
 #include <cstring>
 #include <format>
 #include <limits>
+#include <numbers>
 #include <string_view>
 #include <unordered_map>
 
@@ -171,7 +172,7 @@ namespace libfiles
 
 		double aperture_to_f_number(const double apex)
 		{
-			return std::exp(std::log(2.0) * apex / 2.0);
+			return std::exp(std::numbers::ln2 * apex / 2.0);
 		}
 
 		// Canon's lens ids, from its CameraSettings. Where an id names more than one lens, the first.

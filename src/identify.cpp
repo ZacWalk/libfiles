@@ -340,7 +340,8 @@ namespace libfiles
 	file_type detail::identify_reader(reader& r)
 	{
 		std::array<std::uint8_t, identify_bytes> buffer;
-		const auto head = std::span(buffer).first(static_cast<std::size_t>(std::min<std::uint64_t>(r.size(), buffer.size())));
+		const auto head = std::span(buffer).first(
+			static_cast<std::size_t>(std::min<std::uint64_t>(r.size(), buffer.size())));
 		r.read(0, head.data(), head.size());
 		auto type = identify(head);
 

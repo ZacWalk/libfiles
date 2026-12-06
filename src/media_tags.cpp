@@ -1981,6 +1981,7 @@ namespace libfiles::detail
 		}
 		catch (const read_error&)
 		{
+			// The items read before the damage stand, and the footer still says how far the tag reaches.
 		}
 
 		return total;

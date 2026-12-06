@@ -90,7 +90,8 @@ namespace libfiles
 		const auto end = rounded_end < wanted_end ? _size : std::min(rounded_end, _size);
 		const auto bytes = end - start;
 
-		if (bytes > std::numeric_limits<std::size_t>::max()) throw read_error("read too large to hold", error::too_large);
+		if (bytes > std::numeric_limits<std::size_t>::max())
+			throw read_error("read too large to hold", error::too_large);
 
 		std::vector<std::uint8_t> next(static_cast<std::size_t>(bytes));
 

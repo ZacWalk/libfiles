@@ -33,7 +33,7 @@ namespace
 
 	std::size_t find_bytes(const bytes& haystack, const bytes& needle)
 	{
-		const auto it = std::search(haystack.begin(), haystack.end(), needle.begin(), needle.end());
+		const auto it = std::ranges::search(haystack, needle).begin();
 		return it == haystack.end() ? std::string::npos : static_cast<std::size_t>(it - haystack.begin());
 	}
 

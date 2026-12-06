@@ -9,7 +9,7 @@
 # includes libraw/libraw.h, as Diffractor does, so they are this library's own.
 
 include_guard(GLOBAL)
-include("${CMAKE_CURRENT_LIST_DIR}/../.dd/dependencies.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/dependencies.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/jpeg.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/dng.cmake")
 
@@ -64,7 +64,7 @@ if(WIN32)
     target_compile_definitions(libfiles-raw PRIVATE LIBRAW_WIN32_UNICODEPATHS UNICODE _UNICODE)
 endif()
 
-target_compile_features(libfiles-raw PUBLIC cxx_std_20)
+target_compile_features(libfiles-raw PUBLIC cxx_std_23)
 set_target_properties(libfiles-raw PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # Upstream is not warning-clean, and it is not libfiles' to fix.

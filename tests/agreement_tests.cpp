@@ -100,7 +100,7 @@ namespace
 
 	bool contains(const bytes& file, const bytes& part)
 	{
-		return std::search(file.begin(), file.end(), part.begin(), part.end()) != file.end();
+		return std::ranges::search(file, part).begin() != file.end();
 	}
 
 	std::size_t tags_named(const libfiles::media_scan_result& s, const std::string_view key)
@@ -264,7 +264,7 @@ TEST("the format table describes every type once")
 		CHECK(static_cast<std::size_t>(i.type) == n + 1);
 		CHECK(&libfiles::info(i.type) == &i);
 		CHECK(!i.name.empty());
-		CHECK(i.mime_type.find('/') != std::string_view::npos);
+		CHECK(i.mime_type.contains('/'));
 		CHECK(!i.extensions.empty());
 		CHECK(i.family != libfiles::file_family::unknown);
 

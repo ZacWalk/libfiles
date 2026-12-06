@@ -648,7 +648,7 @@ namespace
 				auto damaged = file;
 				builder w;
 				w.be32(wrong);
-				std::copy(w.b.begin(), w.b.end(), damaged.begin() + static_cast<std::ptrdiff_t>(at));
+				std::ranges::copy(w.b, damaged.begin() + static_cast<std::ptrdiff_t>(at));
 				check_scan(damaged, false);
 			}
 		}
@@ -1135,7 +1135,7 @@ TEST("media mp4 reads iTunes metadata")
 
 	if (s.pictures.size() == 2)
 	{
-		const auto at = std::search(file.begin(), file.end(), jpeg.begin(), jpeg.end()) - file.begin();
+		const auto at = std::ranges::search(file, jpeg).begin() - file.begin();
 		CHECK_EQ(s.pictures[0].location.offset, static_cast<std::uint64_t>(at));
 		CHECK_EQ(s.pictures[0].location.size, jpeg.size());
 		CHECK_STR(s.pictures[0].mime_type, "image/jpeg");

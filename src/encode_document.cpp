@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdarg>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -279,7 +280,7 @@ namespace libfiles
 				result[start + 9] = static_cast<std::uint8_t>(size >> 16);
 				result[start + 10] = static_cast<std::uint8_t>(size >> 8);
 				result[start + 11] = static_cast<std::uint8_t>(size);
-				std::copy(metadata.iptc.begin(), metadata.iptc.end(), result.begin() + start + 12);
+				std::ranges::copy(metadata.iptc, result.begin() + start + 12);
 			}
 			return result;
 		}
@@ -921,6 +922,66 @@ namespace libfiles
 			std::vector<std::uint8_t> bytes;
 			std::uint64_t position = 0;
 			bool failed = false;
+			bool resource_limit = false;
+			std::string error;
+			std::vector<std::string> warnings;
+		};
+
+		std::string format_tiff_message(const char* module, const char* format, va_list args)
+		{
+			char text[512]{};
+			std::vsnprintf(text, sizeof(text), format, args);
+			return std::string(module ? module : "TIFF") + ": " + text;
+		}
+
+		int tiff_error_handler(TIFF*, void* user, const char* module, const char* format, va_list args)
+		{
+			auto& output = *static_cast<tiff_output*>(user);
+			try
+			{
+				auto message = format_tiff_message(module, format, args);
+				if (output.error.empty()) output.error = std::move(message);
+				else output.warnings.emplace_back(std::move(message));
+			}
+			catch (const std::bad_alloc&)
+			{
+				output.resource_limit = true;
+			}
+			return 1;
+		}
+
+		int tiff_warning_handler(TIFF*, void* user, const char* module, const char* format, va_list args)
+		{
+			auto& output = *static_cast<tiff_output*>(user);
+			try
+			{
+				output.warnings.emplace_back(format_tiff_message(module, format, args));
+			}
+			catch (const std::bad_alloc&)
+			{
+				output.resource_limit = true;
+			}
+			return 1;
+		}
+
+		document_encode_result tiff_failed(tiff_output& output, std::string fallback)
+		{
+			document_encode_result result;
+			result.resource_limit = output.resource_limit;
+			result.error = output.error.empty() ? std::move(fallback) : std::move(output.error);
+			result.warnings = std::move(output.warnings);
+			return result;
+		}
+
+		struct tiff_writer
+		{
+			std::unique_ptr<TIFFOpenOptions, decltype(&TIFFOpenOptionsFree)> options{nullptr, TIFFOpenOptionsFree};
+			std::unique_ptr<TIFF, decltype(&TIFFClose)> handle{nullptr, TIFFClose};
+
+			TIFF* get() const noexcept { return handle.get(); }
+			explicit operator bool() const noexcept { return handle != nullptr; }
+
+			void close() noexcept { handle.reset(); }
 		};
 
 		tsize_t tiff_write(thandle_t handle, tdata_t data, const tsize_t size)
@@ -976,6 +1037,24 @@ namespace libfiles
 			return static_cast<toff_t>(static_cast<tiff_output*>(handle)->bytes.size());
 		}
 
+		tiff_writer open_tiff_writer(tiff_output& output, const document_encode_options& encode_options)
+		{
+			tiff_writer writer;
+			writer.options.reset(TIFFOpenOptionsAlloc());
+			if (!writer.options) throw std::bad_alloc();
+			TIFFOpenOptionsSetErrorHandlerExtR(writer.options.get(), tiff_error_handler, &output);
+			TIFFOpenOptionsSetWarningHandlerExtR(writer.options.get(), tiff_warning_handler, &output);
+			TIFFOpenOptionsSetMaxSingleMemAlloc(writer.options.get(),
+			                                    static_cast<tmsize_t>(
+													std::min<std::uint64_t>(encode_options.maximum_working_bytes,
+			                                                                std::numeric_limits<tmsize_t>::max())));
+			writer.handle.reset(TIFFClientOpenExt("libfiles", "w", &output, tiff_read, tiff_write, tiff_seek,
+			                                      [](thandle_t) -> int { return 0; }, tiff_size,
+			                                      [](thandle_t, void**, toff_t*) -> int { return 0; },
+			                                      [](thandle_t, void*, toff_t) {}, writer.options.get()));
+			return writer;
+		}
+
 		bool tiff_set_resolution(TIFF* file, const decoded_document& document, const document_encode_options& options)
 		{
 			const auto x = resolution_x(document, options);
@@ -1028,15 +1107,9 @@ namespace libfiles
 			normalize_orientation_metadata(normalized_metadata, options.reset_orientation_metadata, normalized_exif,
 			                               normalized_xmp, image.width, image.height);
 			tiff_output output;
-			TIFF* file = TIFFClientOpen("libfiles", "w", &output, tiff_read, tiff_write, tiff_seek, [](thandle_t) -> int
-			{ return 0; }, tiff_size, [](thandle_t, void**, toff_t*) -> int { return 0; },
-			                            [](thandle_t, void*, toff_t) {});
-			if (!file) return failed("could not create TIFF writer");
-			const auto close = [&]
-			{
-				TIFFClose(file);
-				file = nullptr;
-			};
+			auto writer = open_tiff_writer(output, options);
+			if (!writer) return tiff_failed(output, "could not create TIFF writer");
+			auto* const file = writer.get();
 			const auto samples = image.format == pixel_format::bgra8 ? 4 : 3;
 			if (!TIFFSetField(file, TIFFTAG_IMAGEWIDTH, image.width) ||
 			    !TIFFSetField(file, TIFFTAG_IMAGELENGTH, image.height) ||
@@ -1047,8 +1120,8 @@ namespace libfiles
 			    !TIFFSetField(file, TIFFTAG_ORIENTATION, ORIENTATION_TOPLEFT) ||
 			    !TIFFSetField(file, TIFFTAG_COMPRESSION, COMPRESSION_PACKBITS))
 			{
-				close();
-				return failed("could not set TIFF page fields");
+				writer.close();
+				return tiff_failed(output, "could not set TIFF page fields");
 			}
 			const auto x = info.has_resolution ? info.pixels_per_meter_x : options.pixels_per_meter_x;
 			const auto y = info.has_resolution ? info.pixels_per_meter_y : options.pixels_per_meter_y;
@@ -1062,8 +1135,8 @@ namespace libfiles
 				    !TIFFSetField(file, TIFFTAG_XRESOLUTION, inch(x)) ||
 				    !TIFFSetField(file, TIFFTAG_YRESOLUTION, inch(y)))
 				{
-					close();
-					return failed("could not set TIFF resolution");
+					writer.close();
+					return tiff_failed(output, "could not set TIFF resolution");
 				}
 			}
 			else if (x > 0 && y > 0 &&
@@ -1071,16 +1144,16 @@ namespace libfiles
 			          !TIFFSetField(file, TIFFTAG_XRESOLUTION, static_cast<float>(x) / 100.0f) ||
 			          !TIFFSetField(file, TIFFTAG_YRESOLUTION, static_cast<float>(y) / 100.0f)))
 			{
-				close();
-				return failed("could not set TIFF resolution");
+				writer.close();
+				return tiff_failed(output, "could not set TIFF resolution");
 			}
 			if (samples == 4)
 			{
 				const std::uint16_t extra = EXTRASAMPLE_UNASSALPHA;
 				if (!TIFFSetField(file, TIFFTAG_EXTRASAMPLES, 1, &extra))
 				{
-					close();
-					return failed("could not set TIFF alpha");
+					writer.close();
+					return tiff_failed(output, "could not set TIFF alpha");
 				}
 			}
 			if (!normalized_metadata.xmp.empty())
@@ -1095,7 +1168,7 @@ namespace libfiles
 			const auto row_bytes = static_cast<std::uint64_t>(image.width) * samples;
 			if (!working_allowed(options, row_bytes))
 			{
-				close();
+				writer.close();
 				return unsupported("TIFF row exceeds the encoder working-memory limit");
 			}
 			std::vector<std::uint8_t> row(static_cast<std::size_t>(row_bytes));
@@ -1104,7 +1177,7 @@ namespace libfiles
 			{
 				if (cancelled(options))
 				{
-					close();
+					writer.close();
 					fail_cancelled(result);
 					return result;
 				}
@@ -1118,19 +1191,21 @@ namespace libfiles
 				}
 				if (TIFFWriteScanline(file, row.data(), y_row, 0) != 1)
 				{
-					close();
-					return failed("could not write TIFF pixels");
+					writer.close();
+					return tiff_failed(output, "could not write TIFF pixels");
 				}
 				progress(options, y_row + 1, image.height);
 			}
 			if (TIFFWriteDirectory(file) != 1)
 			{
-				close();
-				return failed("could not write TIFF directory");
+				writer.close();
+				return tiff_failed(output, "could not write TIFF directory");
 			}
-			close();
-			if (output.failed) return failed("could not write TIFF output");
+			writer.close();
+			if (output.failed || output.resource_limit || !output.error.empty())
+				return tiff_failed(output, "could not write TIFF output");
 			result.data = std::move(output.bytes);
+			result.warnings = std::move(output.warnings);
 			carry_tiff_exif(result.data, normalized_metadata.exif, options);
 			result.success = true;
 			return result;
@@ -1144,15 +1219,9 @@ namespace libfiles
 
 			document_encode_result result;
 			tiff_output output;
-			TIFF* file = TIFFClientOpen("libfiles", "w", &output, tiff_read, tiff_write, tiff_seek, [](thandle_t) -> int
-			{ return 0; }, tiff_size, [](thandle_t, void**, toff_t*) -> int { return 0; },
-			                            [](thandle_t, void*, toff_t) {});
-			if (!file) return failed("could not create TIFF writer");
-			const auto close = [&]
-			{
-				TIFFClose(file);
-				file = nullptr;
-			};
+			auto writer = open_tiff_writer(output, options);
+			if (!writer) return tiff_failed(output, "could not create TIFF writer");
+			auto* const file = writer.get();
 			auto meta = embedded(document);
 			std::vector<std::uint8_t> normalized_exif, normalized_xmp;
 			normalize_orientation_metadata(meta, options.reset_orientation_metadata, normalized_exif, normalized_xmp,
@@ -1187,8 +1256,8 @@ namespace libfiles
 				    !TIFFSetField(file, TIFFTAG_COMPRESSION, COMPRESSION_PACKBITS) ||
 				    !tiff_set_resolution(file, document, options))
 				{
-					close();
-					return failed("could not set TIFF page fields");
+					writer.close();
+					return tiff_failed(output, "could not set TIFF page fields");
 				}
 				if (options.legacy_compatibility)
 				{
@@ -1200,8 +1269,8 @@ namespace libfiles
 					if (!TIFFSetField(file, TIFFTAG_ROWSPERSTRIP, TIFFDefaultStripSize(file, rows_per_strip)) ||
 					    !TIFFSetField(file, TIFFTAG_SUBFILETYPE, FILETYPE_PAGE))
 					{
-						close();
-						return failed("could not set historical TIFF page fields");
+						writer.close();
+						return tiff_failed(output, "could not set historical TIFF page fields");
 					}
 					char page_name[20]{};
 					std::snprintf(page_name, sizeof(page_name), "Page %zu", page + 2);
@@ -1209,8 +1278,8 @@ namespace libfiles
 					                  static_cast<std::uint16_t>(document.frames.size())) ||
 					    !TIFFSetField(file, TIFFTAG_PAGENAME, page_name))
 					{
-						close();
-						return failed("could not set historical TIFF page numbering");
+						writer.close();
+						return tiff_failed(output, "could not set historical TIFF page numbering");
 					}
 				}
 				if (samples == 4)
@@ -1218,8 +1287,8 @@ namespace libfiles
 					const std::uint16_t extra = EXTRASAMPLE_UNASSALPHA;
 					if (!TIFFSetField(file, TIFFTAG_EXTRASAMPLES, 1, &extra))
 					{
-						close();
-						return failed("could not set TIFF alpha");
+						writer.close();
+						return tiff_failed(output, "could not set TIFF alpha");
 					}
 				}
 				if (!options.legacy_compatibility && document.frames.size() > 1)
@@ -1240,8 +1309,8 @@ namespace libfiles
 					}
 					if (!TIFFSetField(file, TIFFTAG_COLORMAP, red.data(), green.data(), blue.data()))
 					{
-						close();
-						return failed("could not set TIFF palette");
+						writer.close();
+						return tiff_failed(output, "could not set TIFF palette");
 					}
 				}
 				if (!meta.xmp.empty())
@@ -1263,7 +1332,7 @@ namespace libfiles
 				const auto converted_bytes = static_cast<std::uint64_t>(frame.width) * samples;
 				if (!indexed && !gray && !working_allowed(options, converted_bytes))
 				{
-					close();
+					writer.close();
 					return unsupported("TIFF row exceeds the encoder working-memory limit");
 				}
 				std::vector<std::uint8_t> converted(indexed || gray ? 0 : static_cast<std::size_t>(converted_bytes));
@@ -1271,7 +1340,7 @@ namespace libfiles
 				{
 					if (cancelled(options))
 					{
-						close();
+						writer.close();
 						result.data.clear();
 						fail_cancelled(result);
 						return result;
@@ -1301,7 +1370,7 @@ namespace libfiles
 								const auto index = index_at(frame, source, x);
 								if (index >= frame.palette.size())
 								{
-									close();
+									writer.close();
 									return failed("native frame palette index is out of range");
 								}
 								const auto color = frame.palette[index];
@@ -1329,8 +1398,8 @@ namespace libfiles
 					}
 					if (TIFFWriteScanline(file, const_cast<std::uint8_t*>(line), y, 0) != 1)
 					{
-						close();
-						return failed("could not write TIFF pixels");
+						writer.close();
+						return tiff_failed(output, "could not write TIFF pixels");
 					}
 					(void)line_size;
 					progress(options, static_cast<std::uint32_t>(page * frame.height + y + 1),
@@ -1338,13 +1407,15 @@ namespace libfiles
 				}
 				if (TIFFWriteDirectory(file) != 1)
 				{
-					close();
-					return failed("could not write TIFF directory");
+					writer.close();
+					return tiff_failed(output, "could not write TIFF directory");
 				}
 			}
-			close();
-			if (output.failed) return failed("could not write TIFF output");
+			writer.close();
+			if (output.failed || output.resource_limit || !output.error.empty())
+				return tiff_failed(output, "could not write TIFF output");
 			result.data = std::move(output.bytes);
+			result.warnings = std::move(output.warnings);
 			carry_tiff_exif(result.data, meta.exif, options);
 			result.success = true;
 			return result;

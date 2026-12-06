@@ -9,7 +9,7 @@
 # program, is not built.
 
 include_guard(GLOBAL)
-include("${CMAKE_CURRENT_LIST_DIR}/../.dd/dependencies.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/dependencies.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/zlib.cmake")
 
 dd_dependency_arguments("${CMAKE_CURRENT_LIST_DIR}/dd-dependencies.json" libpng _lf_png_acquisition)
@@ -24,7 +24,7 @@ set(_lf_png_sources
 list(TRANSFORM _lf_png_sources PREPEND "${_lf_png_src}/")
 
 add_library(libfiles-png STATIC ${_lf_png_sources})
-add_library(libfiles::png ALIAS libfiles-png)
+add_library(libfiles::libpng ALIAS libfiles-png)
 
 target_include_directories(libfiles-png PUBLIC "${CMAKE_CURRENT_LIST_DIR}/libpng" "${_lf_png_src}")
 target_link_libraries(libfiles-png PUBLIC libfiles::zlib)

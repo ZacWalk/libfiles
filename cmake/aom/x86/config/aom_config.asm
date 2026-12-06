@@ -38,6 +38,8 @@ CONFIG_EXCLUDE_SIMD_MISMATCH equ 0
 CONFIG_FPMT_TEST equ 0
 %ifidn __OUTPUT_FORMAT__,elf64
 CONFIG_GCC equ 1
+%elifidn __OUTPUT_FORMAT__,macho64
+CONFIG_GCC equ 1
 %else
 CONFIG_GCC equ 0
 %endif
@@ -59,6 +61,8 @@ CONFIG_OS_SUPPORT equ 1
 CONFIG_OUTPUT_FRAME_SIZE equ 0
 CONFIG_PARTITION_SEARCH_ORDER equ 0
 %ifidn __OUTPUT_FORMAT__,elf64
+CONFIG_PIC equ 1
+%elifidn __OUTPUT_FORMAT__,macho64
 CONFIG_PIC equ 1
 %else
 CONFIG_PIC equ 0
@@ -93,6 +97,8 @@ HAVE_NEON_DOTPROD equ 0
 HAVE_NEON_I8MM equ 0
 %ifidn __OUTPUT_FORMAT__,elf64
 HAVE_PTHREAD_H equ 1
+%elifidn __OUTPUT_FORMAT__,macho64
+HAVE_PTHREAD_H equ 1
 %else
 HAVE_PTHREAD_H equ 0
 %endif
@@ -111,6 +117,8 @@ HAVE_SSSE3 equ 1
 HAVE_SVE equ 0
 HAVE_SVE2 equ 0
 %ifidn __OUTPUT_FORMAT__,elf64
+HAVE_UNISTD_H equ 1
+%elifidn __OUTPUT_FORMAT__,macho64
 HAVE_UNISTD_H equ 1
 %else
 HAVE_UNISTD_H equ 0

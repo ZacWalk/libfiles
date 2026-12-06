@@ -121,8 +121,7 @@ namespace libfiles::xmp
 			{
 				const auto matches_generic = [generic_lang](const std::string& lang)
 				{
-					return lang.size() >= generic_lang.size() &&
-					       lang.compare(0, generic_lang.size(), generic_lang) == 0 &&
+					return lang.size() >= generic_lang.size() && lang.starts_with(generic_lang) &&
 					       (lang.size() == generic_lang.size() || lang[generic_lang.size()] == '-');
 				};
 

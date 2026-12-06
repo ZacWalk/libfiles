@@ -667,9 +667,9 @@ TEST("A file's properties are what its EXIF and IPTC state, under what its packe
 	auto scanned = libfiles::scan(r);
 	CHECK(libfiles::read_properties(scanned).values == p.values);
 
-	scanned.metadata.xmp = to_bytes(xmp_packet(
-		"<rdf:Description rdf:about='' xmlns:photoshop='http://ns.adobe.com/photoshop/1.0/'>"
-		"<photoshop:Caption xml:lang='fr'>Quai</photoshop:Caption></rdf:Description>"));
+	scanned.metadata.xmp = to_bytes(
+		xmp_packet("<rdf:Description rdf:about='' xmlns:photoshop='http://ns.adobe.com/photoshop/1.0/'>"
+	               "<photoshop:Caption xml:lang='fr'>Quai</photoshop:Caption></rdf:Description>"));
 	const auto partial = libfiles::read_properties(scanned);
 	CHECK(!partial);
 	CHECK(partial.code == libfiles::error::malformed);

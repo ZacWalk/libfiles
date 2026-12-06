@@ -244,7 +244,7 @@ namespace
 	bool contains(const std::vector<std::string>& warnings, const std::string_view text)
 	{
 		for (const auto& w : warnings)
-			if (w.find(text) != std::string::npos) return true;
+			if (w.contains(text)) return true;
 		return false;
 	}
 }

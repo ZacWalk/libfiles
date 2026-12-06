@@ -12,7 +12,7 @@
 # decode some fifty times faster.
 
 include_guard(GLOBAL)
-include("${CMAKE_CURRENT_LIST_DIR}/../.dd/dependencies.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/dependencies.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/brotli.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/skcms.cmake")
 

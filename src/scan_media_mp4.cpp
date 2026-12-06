@@ -412,7 +412,7 @@ namespace libfiles::detail
 		std::string_view video_codec_of(const std::uint32_t type)
 		{
 			if (const auto codec = codec_of(video_types, type); !codec.empty()) return codec;
-			return codec_from_fourcc((type >> 24) | (type >> 8 & 0xFF00u) | (type << 8 & 0xFF0000u) | (type << 24));
+			return codec_from_fourcc(std::byteswap(type));
 		}
 
 		// A track is the kind its handler names; a track whose handler names none of them is known by its

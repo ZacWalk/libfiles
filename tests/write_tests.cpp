@@ -153,8 +153,8 @@ TEST("a png keeps one packet when another XMP chunk follows the image")
 	CHECK_EQ(rating_of(result.file), 2);
 
 	const auto text = to_string(result.file);
-	CHECK(text.find("tEXt") == std::string::npos);
-	CHECK(text.find("<old/>") == std::string::npos);
+	CHECK(!text.contains("tEXt"));
+	CHECK(!text.contains("<old/>"));
 }
 
 TEST("a damaged png is not updated")
@@ -241,7 +241,7 @@ TEST("an extended webp keeps its chunks in order and replaces its packet")
 
 	const auto text = to_string(result.file);
 	CHECK(text.find("XMP ") < text.find("EXIF"));
-	CHECK(text.find("II*") != std::string::npos);
+	CHECK(text.contains("II*"));
 }
 
 TEST("formats that cannot be updated say so")

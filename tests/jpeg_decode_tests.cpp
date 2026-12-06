@@ -245,19 +245,19 @@ namespace
 				{
 					JSAMPROW rows[1] = {row8.data()};
 					jpeg_read_scanlines(&d, rows, 1);
-					std::copy(row8.begin(), row8.end(), out.begin());
+					std::ranges::copy(row8, out.begin());
 				}
 				else if (d.data_precision <= 12)
 				{
 					J12SAMPROW rows[1] = {row12.data()};
 					jpeg12_read_scanlines(&d, rows, 1);
-					std::copy(row12.begin(), row12.end(), out.begin());
+					std::ranges::copy(row12, out.begin());
 				}
 				else
 				{
 					J16SAMPROW rows[1] = {row16.data()};
 					jpeg16_read_scanlines(&d, rows, 1);
-					std::copy(row16.begin(), row16.end(), out.begin());
+					std::ranges::copy(row16, out.begin());
 				}
 
 				r.rows.push_back(std::move(out));

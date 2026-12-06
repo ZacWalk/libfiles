@@ -405,11 +405,11 @@ namespace libfiles::detail
 		// The profile an old-style AAC CodecID names, for a track without an AudioSpecificConfig.
 		std::string_view aac_profile_from_id(const std::string_view codec_id)
 		{
-			if (codec_id.find("SBR") != std::string_view::npos) return "HE-AAC";
-			if (codec_id.find("MAIN") != std::string_view::npos) return "Main";
-			if (codec_id.find("SSR") != std::string_view::npos) return "SSR";
-			if (codec_id.find("LTP") != std::string_view::npos) return "LTP";
-			if (codec_id.find("LC") != std::string_view::npos) return "LC";
+			if (codec_id.contains("SBR")) return "HE-AAC";
+			if (codec_id.contains("MAIN")) return "Main";
+			if (codec_id.contains("SSR")) return "SSR";
+			if (codec_id.contains("LTP")) return "LTP";
+			if (codec_id.contains("LC")) return "LC";
 			return {};
 		}
 

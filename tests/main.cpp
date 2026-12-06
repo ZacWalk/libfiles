@@ -17,7 +17,7 @@ int main(const int argc, char** argv)
 
 	for (const auto& t : test::registry())
 	{
-		if (!filter.empty() && t.name.find(filter) == std::string::npos) continue;
+		if (!filter.empty() && !t.name.contains(filter)) continue;
 
 		auto& s = test::current();
 		s.current_failed = false;

@@ -14,3 +14,7 @@ if(MSVC)
 endif()
 
 add_library(libfiles STATIC ${_lf_sources})
+
+if(LIBFILES_PNG)
+    add_library(libfiles_png STATIC ${_lf_png_encoder_sources})
+endif()

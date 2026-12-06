@@ -1144,7 +1144,7 @@ TEST("media ts reads a VC-1 stream's sequence header and entry point")
 
 	// Cut before the entry point, which FFmpeg's decoder needs too, the stream is named but not sized.
 	const bytes entry_code = {0, 0, 1, 0x0E};
-	const auto entry = std::search(ts.out.begin(), ts.out.end(), entry_code.begin(), entry_code.end());
+	const auto entry = std::ranges::search(ts.out, entry_code).begin();
 	CHECK(entry != ts.out.end());
 	if (entry == ts.out.end()) return;
 

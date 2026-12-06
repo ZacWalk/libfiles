@@ -1320,7 +1320,7 @@ TEST("media ogg locates a FLAC picture that lies whole on its page")
 
 	if (!s.pictures.empty())
 	{
-		const auto at = std::search(file.begin(), file.end(), image.begin(), image.end());
+		const auto at = std::ranges::search(file, image).begin();
 		CHECK_EQ(s.pictures[0].location.offset, static_cast<std::uint64_t>(at - file.begin()));
 		CHECK_EQ(s.pictures[0].location.size, image.size());
 		CHECK(s.pictures[0].data.empty());

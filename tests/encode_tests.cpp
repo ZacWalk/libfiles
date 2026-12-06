@@ -349,7 +349,7 @@ namespace
 
 	bool contains(const bytes& b, const bytes& needle)
 	{
-		return std::search(b.begin(), b.end(), needle.begin(), needle.end()) != b.end();
+		return std::ranges::search(b, needle).begin() != b.end();
 	}
 
 	// A JPEG's marker segments before its first scan.
@@ -1051,9 +1051,9 @@ TEST("Should embed a PNG's ICC profile, XMP and EXIF")
 		if (type == "iCCP") CHECK(starts_with(data, std::string_view("icc\0", 4)));
 	}
 
-	CHECK(std::find(types.begin(), types.end(), "iCCP") != types.end());
-	CHECK(std::find(types.begin(), types.end(), "iTXt") != types.end());
-	CHECK(std::find(types.begin(), types.end(), "eXIf") != types.end());
+	CHECK(std::ranges::find(types, "iCCP") != types.end());
+	CHECK(std::ranges::find(types, "iTXt") != types.end());
+	CHECK(std::ranges::find(types, "eXIf") != types.end());
 }
 
 TEST("Should write a PNG's orientation as an eXIf, and none for orientation 1")
@@ -1084,8 +1084,7 @@ TEST("Should write an HDR picture's cICP, cLLI and mDCV in a PNG in place of its
 		types += type + " ";
 		if (type == "cICP") cicp = data;
 	}
-	CHECK(types.find("iCCP") == std::string::npos && types.find("cLLI") != std::string::npos &&
-	      types.find("mDCV") != std::string::npos);
+	CHECK(!types.contains("iCCP") && types.contains("cLLI") && types.contains("mDCV"));
 	CHECK(cicp == bytes({12, 18, 0, 1}));
 
 	// The listing says what the chunks say, as a HEIF's and a JPEG XL's do.
@@ -1197,9 +1196,9 @@ TEST("Should mux a WebP's ICC profile, EXIF and XMP")
 	const auto chunks = webp_chunks(encode_webp(gradient(16, 16).view(), 1, metadata, {}).data);
 	CHECK(chunks.size() >= 4);
 	CHECK(chunks.front() == "VP8X");
-	CHECK(std::find(chunks.begin(), chunks.end(), "ICCP") != chunks.end());
-	CHECK(std::find(chunks.begin(), chunks.end(), "EXIF") != chunks.end());
-	CHECK(std::find(chunks.begin(), chunks.end(), "XMP ") != chunks.end());
+	CHECK(std::ranges::find(chunks, "ICCP") != chunks.end());
+	CHECK(std::ranges::find(chunks, "EXIF") != chunks.end());
+	CHECK(std::ranges::find(chunks, "XMP ") != chunks.end());
 
 	capture_sink turned;
 	CHECK(decode_bytes(encode_webp(gradient(16, 16).view(), 3, {}, {}).data, turned).success);
@@ -1528,10 +1527,10 @@ TEST("Should repack a JPEG as a JPEG XL that gives it back byte for byte, its EX
 
 	// Plain boxes, which a reader without Brotli finds, and the IPTC kept only for the JPEG given back.
 	const auto types = box_types(repacked.data);
-	CHECK(types.find("jbrd ") != std::string::npos);
-	CHECK(types.find("Exif ") != std::string::npos);
-	CHECK(types.find("xml ") != std::string::npos);
-	CHECK(types.find("brob ") == std::string::npos);
+	CHECK(types.contains("jbrd "));
+	CHECK(types.contains("Exif "));
+	CHECK(types.contains("xml "));
+	CHECK(!types.contains("brob "));
 
 	const auto scanned = scan_bytes(repacked.data);
 	CHECK(scanned.success);
@@ -2139,7 +2138,7 @@ TEST("Should attach a gain map after a JPEG's primary, signalled as its own meta
 	CHECK_STR(directory_field(meta, 1, "Semantic"), "Primary");
 	CHECK_STR(directory_field(meta, 2, "Length"), std::to_string(gain_map.size()));
 	const bytes tables{0xFF, 0xDB};
-	const auto primary_tail = std::search(primary.begin(), primary.end(), tables.begin(), tables.end());
+	const auto primary_tail = std::ranges::search(primary, tables).begin();
 	CHECK(std::equal(primary_tail, primary.end(),
 	                 attached.end() - static_cast<std::ptrdiff_t>(gain_map.size()) - (primary.end() - primary_tail)));
 

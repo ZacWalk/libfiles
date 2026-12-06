@@ -464,7 +464,7 @@ TEST("a jpeg xl made from a jpeg keeps the boxes it gives the jpeg back from at 
 	                              iso_box("jxlc", codestream({}))});
 	const auto refused = update(tight, rated(5));
 	CHECK(!refused.plan.ok());
-	CHECK(refused.plan.error.find("no room") != std::string::npos);
+	CHECK(refused.plan.error.contains("no room"));
 
 	// A second packet box is not the one the JPEG is given back with, and takes any size.
 	const auto two = container({jbrd, iso_box("xml ", padded),
@@ -630,8 +630,8 @@ TEST("a jpeg xl libjxl made from a jpeg still gives the jpeg back after an edit"
 		const auto file = transcode(jpeg, compress);
 		CHECK(!file.empty());
 		CHECK(libfiles::reconstruct_jpeg(file) == jpeg);
-		CHECK(types_of(file).find("jbrd") != std::string::npos);
-		CHECK((types_of(file).find("brob") != std::string::npos) == compress);
+		CHECK(types_of(file).contains("jbrd"));
+		CHECK((types_of(file).contains("brob")) == compress);
 
 		const auto meta = rated(5);
 		libfiles::metadata_update u{&meta};
@@ -676,7 +676,7 @@ TEST("a jpeg xl libjxl made from a jpeg still gives the jpeg back after an edit"
 		too_much.brotli = real_brotli;
 		const auto refused = update(file, too_much);
 		CHECK(!refused.plan.ok());
-		CHECK(refused.plan.error.find("no room") != std::string::npos);
+		CHECK(refused.plan.error.contains("no room"));
 	}
 }
 
@@ -718,7 +718,7 @@ TEST("a jpeg xl made from a jpeg is turned only where the jpeg it gives back tur
 		CHECK(!plain.empty());
 		const auto refused = update(plain, turn);
 		CHECK(!refused.plan.ok());
-		CHECK(refused.plan.error.find("no orientation") != std::string::npos);
+		CHECK(refused.plan.error.contains("no orientation"));
 
 		libfiles::metadata_update unturned;
 		unturned.legacy.orientation = 1;

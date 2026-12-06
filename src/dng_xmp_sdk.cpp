@@ -130,7 +130,7 @@ public:
 
 // CR-4208475 Q-M4, kept from the SDK: process-wide set-up and tear-down are serialized, and tear-down is
 // refused while any wrapper still holds metadata.
-using dng_xmp_lifecycle_lock = std::lock_guard<std::recursive_mutex>;
+using dng_xmp_lifecycle_lock = std::scoped_lock<std::recursive_mutex>;
 
 static std::recursive_mutex s_lifecycle_mutex;
 static bool s_initialized = false;
@@ -232,7 +232,7 @@ namespace
 		std::string path(parent);
 		path += separator;
 
-		if (child.find(':') == std::string_view::npos)
+		if (!child.contains(':'))
 		{
 			std::string prefix;
 			libxmp::namespace_prefix(child_schema, &prefix);
@@ -568,7 +568,7 @@ namespace
 		if (path.find_first_of("/[*") == std::string_view::npos)
 		{
 			std::string name;
-			if (path.find(':') == std::string_view::npos) libxmp::namespace_prefix(schema, &name);
+			if (!path.contains(':')) libxmp::namespace_prefix(schema, &name);
 			name += path;
 
 			if (!is_alias(schema, name))
@@ -593,7 +593,7 @@ namespace
 		const auto root = path.substr(0, end);
 		std::string name;
 
-		if (root.find(':') == std::string_view::npos) libxmp::namespace_prefix(schema, &name);
+		if (!root.contains(':')) libxmp::namespace_prefix(schema, &name);
 		name += root;
 
 		while (end < path.size())
@@ -1254,7 +1254,7 @@ dng_xmp_sdk::dng_xmp_sdk() : fPrivate(new dng_xmp_private)
 
 dng_xmp_sdk::dng_xmp_sdk(const dng_xmp_sdk& sdk) : fPrivate(nullptr)
 {
-	dng_xmp_lifecycle_lock lock(s_lifecycle_mutex);
+	std::scoped_lock lock(s_lifecycle_mutex);
 
 	fPrivate = new dng_xmp_private(*sdk.fPrivate);
 	if (fPrivate->meta) s_meta_count++;
@@ -1262,7 +1262,7 @@ dng_xmp_sdk::dng_xmp_sdk(const dng_xmp_sdk& sdk) : fPrivate(nullptr)
 
 dng_xmp_sdk::~dng_xmp_sdk()
 {
-	dng_xmp_lifecycle_lock lock(s_lifecycle_mutex);
+	std::scoped_lock lock(s_lifecycle_mutex);
 
 	if (fPrivate)
 	{
@@ -1278,7 +1278,7 @@ dng_xmp_sdk::~dng_xmp_sdk()
 
 void dng_xmp_sdk::InitializeSDK(dng_xmp_namespace* extraNamespaces, const char* software)
 {
-	dng_xmp_lifecycle_lock lock(s_lifecycle_mutex);
+	std::scoped_lock lock(s_lifecycle_mutex);
 
 	if (!s_initialized)
 	{
@@ -1324,7 +1324,7 @@ void dng_xmp_sdk::InitializeSDK(dng_xmp_namespace* extraNamespaces, const char* 
 
 void dng_xmp_sdk::TerminateSDK()
 {
-	dng_xmp_lifecycle_lock lock(s_lifecycle_mutex);
+	std::scoped_lock lock(s_lifecycle_mutex);
 
 	if (s_initialized)
 	{
@@ -1348,7 +1348,7 @@ bool dng_xmp_sdk::HasMeta() const
 
 void dng_xmp_sdk::ClearMeta()
 {
-	dng_xmp_lifecycle_lock lock(s_lifecycle_mutex);
+	std::scoped_lock lock(s_lifecycle_mutex);
 
 	if (HasMeta())
 	{
@@ -1362,7 +1362,7 @@ void dng_xmp_sdk::ClearMeta()
 
 void dng_xmp_sdk::MakeMeta()
 {
-	dng_xmp_lifecycle_lock lock(s_lifecycle_mutex);
+	std::scoped_lock lock(s_lifecycle_mutex);
 
 	ClearMeta();
 	InitializeSDK();

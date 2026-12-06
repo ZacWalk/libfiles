@@ -132,8 +132,7 @@ namespace libfiles
 			}
 
 			result.format = format;
-			if (!result.success)
-				result.error_code = can_scan(format) ? error::malformed : error::unsupported;
+			if (!result.success) result.error_code = can_scan(format) ? error::malformed : error::unsupported;
 
 			if (!result.metadata.exif.empty())
 			{

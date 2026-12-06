@@ -214,9 +214,9 @@ namespace libfiles::detail
 			{
 				const auto length = std::min<std::uint64_t>(end - start, 5100 + begin.size() + 9);
 				const auto bytes = r.view(end - length, static_cast<std::size_t>(length));
-				const auto found = std::search(bytes.begin(), bytes.end(), begin.begin(), begin.end(),
-				                               [](const std::uint8_t a, const char b)
-				{ return a == static_cast<std::uint8_t>(b); });
+				const auto found = std::ranges::search(bytes, begin, [](const std::uint8_t a, const char b) {
+					return a == static_cast<std::uint8_t>(b);
+				}).begin();
 				if (found != bytes.end()) return length - static_cast<std::uint64_t>(found - bytes.begin());
 			}
 

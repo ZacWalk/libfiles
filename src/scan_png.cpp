@@ -134,7 +134,7 @@ namespace libfiles::detail
 
 		bool has_xmp_key(const std::span<const std::uint8_t> data, std::span<const std::uint8_t>::iterator& key_end)
 		{
-			key_end = std::find(data.begin(), data.end(), std::uint8_t{0});
+			key_end = std::ranges::find(data, std::uint8_t{0});
 			return key_end != data.end() &&
 			       std::string_view(reinterpret_cast<const char*>(data.data()),
 			                        static_cast<std::size_t>(key_end - data.begin())) == png_xmp_key;
@@ -314,7 +314,7 @@ namespace libfiles::detail
 		void document_text(document_decode& document, const std::uint32_t type,
 		                   const std::span<const std::uint8_t> data)
 		{
-			const auto key_end = std::find(data.begin(), data.end(), 0);
+			const auto key_end = std::ranges::find(data, 0);
 			const auto key_size = static_cast<std::size_t>(key_end - data.begin());
 			if (key_end == data.end() || key_size == 0 || key_size > 79)
 			{
@@ -384,6 +384,280 @@ namespace libfiles::detail
 		}
 	}
 
+	struct png_chunk_tally
+	{
+		std::uint32_t type = 0;
+		std::uint64_t count = 0;
+		std::uint64_t bytes = 0;
+	};
+
+	struct png_scan_state
+	{
+		scan_result& result;
+		document_decode* document = nullptr;
+		bool inspect = false;
+		bool seen_ihdr = false;
+		bool seen_plte = false;
+		bool seen_idat = false;
+		bool have_cicp = false;
+		bool have_profile = false;
+		bool has_srgb = false;
+		bool searching = true;
+		std::uint8_t color_type = 0;
+		std::uint8_t interlace = 0;
+		std::optional<std::array<std::uint8_t, 4>> cicp_values;
+		std::optional<std::array<std::uint32_t, 2>> light_level;
+		std::optional<std::array<std::uint32_t, 2>> mastering;
+		std::optional<std::uint32_t> frames;
+		std::vector<png_chunk_tally> chunks;
+		png_chunk_tally other_chunks;
+		std::optional<std::vector<std::uint8_t>> walk_exif;
+		std::optional<std::vector<std::uint8_t>> walk_xmp;
+		std::optional<std::vector<std::uint8_t>> libpng_exif;
+		std::optional<std::vector<std::uint8_t>> libpng_xmp;
+	};
+
+	void handle_pre_idat_chunk(reader& r, png_scan_state& st, const std::uint64_t pos, const std::uint64_t data_pos,
+	                           const std::uint32_t length, const std::uint32_t type, const bool chunk_fits)
+	{
+		if (length > max_png_uint31) throw format_error("png chunk length out of range");
+		if (!is_valid_type(type)) throw format_error("invalid png chunk type");
+		if (!st.seen_ihdr && type != IHDR) throw format_error("png is missing IHDR");
+
+		// Every chunk before the image data is read whole, its CRC included.
+		if (type != IDAT && !chunk_fits) throw format_error("png chunk runs past the end of the file");
+
+		const auto palette = st.color_type == 3;
+		auto& result = st.result;
+
+		if (type == IHDR)
+		{
+			if (st.seen_ihdr || length != 13u || !crc_matches(r, pos + 4, length))
+				throw format_error("invalid png IHDR");
+
+			const auto* const ihdr = r.view(data_pos, 13).data();
+			if (!is_valid_ihdr(ihdr)) throw format_error("invalid png IHDR");
+
+			st.seen_ihdr = true;
+			result.width = load_be32(ihdr);
+			result.height = load_be32(ihdr + 4);
+			st.color_type = ihdr[9];
+			st.interlace = ihdr[12];
+
+			result.picture.chroma = (st.color_type & 2) != 0 ? chroma_format::rgb : chroma_format::gray;
+			result.picture.bit_depth = ihdr[8];
+			result.picture.alpha = (st.color_type & 4) != 0;
+			result.picture.palette = st.color_type == 3;
+
+			switch (st.color_type)
+			{
+			case 0: result.pixel_format = "gray"; break;
+			case 3: result.pixel_format = "palette"; break;
+			case 2: result.pixel_format = "rgb"; break;
+			case 6: result.pixel_format = "rgba"; break;
+			default: break;
+			}
+			return;
+		}
+
+		if (type == PLTE)
+		{
+			if (st.seen_plte || length > 768u || length % 3u != 0)
+			{
+				if (palette) throw format_error("invalid png PLTE");
+			}
+			else if ((st.color_type & 2) != 0)
+			{
+				if (palette && !crc_matches(r, pos + 4, length)) throw format_error("damaged png PLTE");
+				st.seen_plte = true;
+			}
+			return;
+		}
+
+		if (type == IDAT)
+		{
+			if (palette && !st.seen_plte) throw format_error("png palette image has no PLTE");
+			st.seen_idat = true;
+			result.success = true;
+			return;
+		}
+
+		if (type == IEND) throw format_error("png has no image data");
+		if (is_critical(type)) throw format_error("unknown critical png chunk");
+
+		if (type == cICP)
+		{
+			if (!st.have_cicp && !st.seen_plte && length == 4u && crc_matches(r, pos + 4, length))
+			{
+				const auto* const cicp = r.view(data_pos, 4).data();
+				if (cicp[2] == 0)
+				{
+					st.have_cicp = true;
+					result.hdr = hdr_transfer_of(cicp[1]).has_value();
+					result.colour_primaries = cicp[0];
+					result.colour_transfer = cicp[1];
+					st.cicp_values = std::array{cicp[0], cicp[1], cicp[2], cicp[3]};
+				}
+			}
+		}
+		else if (st.inspect && (type == cLLI || type == cLLi || type == mDCV || type == mDCv || type == sRGB))
+		{
+			if (length <= 24u && crc_matches(r, pos + 4, length))
+			{
+				const auto* const data = r.view(data_pos, length).data();
+				if ((type == cLLI || type == cLLi) && length == 8u)
+					st.light_level = std::array{load_be32(data), load_be32(data + 4)};
+				else if ((type == mDCV || type == mDCv) && length == 24u)
+					st.mastering = std::array{load_be32(data + 20), load_be32(data + 16)};
+				else if (type == sRGB) st.has_srgb = true;
+			}
+		}
+		else if (type == iCCP)
+		{
+			if (!st.have_profile && !st.seen_plte && length >= 3u + lz77_min)
+			{
+				if (st.document) st.document->working_bytes(length);
+				const auto window = std::min<std::size_t>(length, max_metadata_chunk);
+				auto input_ended = false;
+				auto profile = read_icc_profile(r.view(data_pos, window), st.color_type, st.document, &input_ended);
+				if (profile.empty() && input_ended && window < length)
+					profile = read_icc_profile(r.view(data_pos, length), st.color_type, st.document);
+				if (!profile.empty())
+				{
+					result.metadata.icc = std::move(profile);
+					st.have_profile = true;
+				}
+			}
+		}
+		else if (type == eXIf)
+		{
+			if (!st.libpng_exif && length >= 4u && length <= png_chunk_max && crc_matches(r, pos + 4, length))
+			{
+				const auto data = r.view(data_pos, length);
+				if (is_tiff_header(data)) st.libpng_exif.emplace(data.begin(), data.end());
+			}
+		}
+		else if (type == acTL)
+		{
+			result.animated = true;
+			if (st.inspect && length >= 8u && crc_matches(r, pos + 4, length)) st.frames = r.be32(data_pos);
+		}
+		else if (type == tEXt || type == zTXt || type == iTXt)
+		{
+			const auto buffer = static_cast<std::size_t>(length) + (type == zTXt ? 0u : 1u);
+			if (buffer <= png_chunk_max && crc_matches(r, pos + 4, length))
+			{
+				auto text = libpng_text_chunk(type, r.view(data_pos, length));
+				if (text) st.libpng_xmp = std::move(text);
+			}
+		}
+	}
+
+	void handle_chunk_metadata(reader& r, png_scan_state& st, const std::uint64_t pos, const std::uint64_t data_pos,
+	                           const std::uint32_t length, const std::uint32_t type)
+	{
+		if (st.document && (type == tEXt || type == zTXt || type == iTXt || type == chunk_type("iPTC") ||
+		                    type == chunk_type("iPSH") || type == chunk_type("pHYs")))
+		{
+			st.document->working_bytes(length);
+			if (length <= max_metadata_chunk && crc_matches(r, pos + 4, length))
+			{
+				const auto data = r.view(data_pos, length);
+				if (type == tEXt || type == zTXt || type == iTXt) document_text(*st.document, type, data);
+				else if (type == chunk_type("pHYs"))
+				{
+					if (length == 9 && data[8] == 1)
+					{
+						st.document->result.info.has_resolution = true;
+						st.document->result.info.pixels_per_meter_x = load_be32(data.data());
+						st.document->result.info.pixels_per_meter_y = load_be32(data.data() + 4);
+					}
+				}
+				else
+				{
+					st.document->output.metadata(
+						type == chunk_type("iPTC") ? document_metadata::iptc : document_metadata::photoshop, data);
+				}
+			}
+		}
+
+		if (st.searching && (type == eXIf || type == tEXt || type == zTXt || type == iTXt))
+		{
+			if (length > max_metadata_chunk || !crc_matches(r, pos + 4, length))
+			{
+				st.searching = false;
+			}
+			else if (type == eXIf)
+			{
+				const auto exif = walk_exif_payload(r.view(data_pos, length));
+				if (!exif.empty()) st.walk_exif.emplace(exif.begin(), exif.end());
+			}
+			else
+			{
+				auto text = walk_text_chunk(type, r.view(data_pos, length));
+				if (text) st.walk_xmp = std::move(text);
+			}
+		}
+	}
+
+	void populate_png_structure(const png_scan_state& st, const std::uint64_t file_size)
+	{
+		auto& result = st.result;
+		auto& rows = result.structure;
+		add_structure_section(rows, "Summary", "png.summary", true);
+		add_structure_row(rows, "File size", std::format("{} bytes", file_size));
+		add_structure_row(rows, "Dimensions", std::format("{} x {}", result.width, result.height));
+		add_structure_row(rows, "Colour type", colour_type_text(st.color_type));
+		add_structure_row(rows, "Bit depth",
+		                  std::format("{} bits {}", result.picture.bit_depth,
+		                              st.color_type == 3 ? "an index" : "a sample"));
+		add_structure_row(rows, "Interlace", st.interlace == 1 ? "Adam7" : "none");
+		add_structure_row(rows, "Colour profile",
+		                  !result.metadata.icc.empty() ? "ICC"
+		                  : st.have_cicp               ? "cICP (coded primaries and transfer)"
+		                  : st.has_srgb                ? "sRGB"
+		                                               : "none");
+
+		if (st.cicp_values)
+		{
+			const auto& c = *st.cicp_values;
+			add_structure_row(rows, "Colour",
+			                  std::format("{}, {}, {} range", colour_primaries_text(c[0]), transfer_text(c[1]),
+			                              c[3] ? "full" : "limited"));
+		}
+		if (st.light_level)
+		{
+			add_structure_row(rows, "Content light level",
+			                  light_level_text((*st.light_level)[0] / 10000.0, (*st.light_level)[1] / 10000.0));
+		}
+		if (st.mastering)
+		{
+			add_structure_row(rows, "Mastering display",
+			                  std::format("{} to {}", nits_text((*st.mastering)[0] / 10000.0),
+			                              nits_text((*st.mastering)[1] / 10000.0)));
+		}
+		if (st.frames) add_structure_row(rows, "Animation", std::format("{} frames", *st.frames));
+
+		add_structure_section(rows, "Chunks", "png.chunks");
+		const auto add_tally = [&rows](const std::string& name, const png_chunk_tally& tally)
+		{
+			auto& row = add_row(rows, name,
+			                    tally.count == 1 ? std::format("{} bytes", tally.bytes)
+			                                     : std::format("{} chunks, {} bytes", tally.count, tally.bytes));
+			row.depth = 1;
+			row.id = std::format("png.chunk.{}", name);
+		};
+
+		for (const auto& tally : st.chunks)
+		{
+			const char name[] = {static_cast<char>(tally.type >> 24), static_cast<char>(tally.type >> 16),
+			                     static_cast<char>(tally.type >> 8), static_cast<char>(tally.type)};
+			add_tally(std::string(name, 4), tally);
+		}
+		if (st.other_chunks.count != 0) add_tally("others", st.other_chunks);
+		finish_structure_sections(rows);
+	}
+
 	scan_result scan_png(reader& r, document_decode* document, const scan_intent intent)
 	{
 		scan_result result;
@@ -396,48 +670,14 @@ namespace libfiles::detail
 
 		const auto file_size = r.size();
 		std::uint64_t pos = sizeof(png_signature);
-
-		auto seen_ihdr = false;
-		auto seen_plte = false;
-		auto seen_idat = false;
-		auto have_cicp = false;
-		auto have_profile = false;
-		std::uint8_t color_type = 0;
-
-		// What the listing shows, when one is asked for: the header's fields, the colour chunks the header read
-		// accepts, and each chunk type's count and bytes in the order the file first has them.
-		const auto inspect = intent == scan_intent::inspect;
-		std::uint8_t interlace = 0;
-		auto has_srgb = false;
-		std::optional<std::array<std::uint8_t, 4>> cicp_values;
-		std::optional<std::array<std::uint32_t, 2>> light_level;
-		std::optional<std::array<std::uint32_t, 2>> mastering;
-		std::optional<std::uint32_t> frames;
-		struct chunk_tally
-		{
-			std::uint32_t type = 0;
-			std::uint64_t count = 0;
-			std::uint64_t bytes = 0;
-		};
-		std::vector<chunk_tally> chunks;
-		chunk_tally other_chunks;
-
-		// The walk's finds, and libpng's, kept apart because the walk's take precedence.
-		auto searching = true;
-		std::optional<std::vector<std::uint8_t>> walk_exif;
-		std::optional<std::vector<std::uint8_t>> walk_xmp;
-		std::optional<std::vector<std::uint8_t>> libpng_exif;
-		std::optional<std::vector<std::uint8_t>> libpng_xmp;
+		png_scan_state st{result, document, intent == scan_intent::inspect};
 
 		for (;;)
 		{
 			if (document) document->check_cancel();
-			// Before the first IDAT the header read must succeed, so running out of file is a fault -
-			// though the IDAT chunk needs only its header, which is where libpng's read stops. After
-			// that only the walk is left, and it simply stops.
-			if (file_size - pos < (seen_idat ? 12u : 8u))
+			if (file_size - pos < (st.seen_idat ? 12u : 8u))
 			{
-				if (!seen_idat) throw format_error("png ends before its image data");
+				if (!st.seen_idat) throw format_error("png ends before its image data");
 				break;
 			}
 
@@ -448,288 +688,31 @@ namespace libfiles::detail
 			if (document && (type == iCCP || type == eXIf || type == tEXt || type == zTXt || type == iTXt))
 				document->working_bytes(length);
 
-			if (inspect && is_valid_type(type))
+			if (st.inspect && is_valid_type(type))
 			{
-				const auto found = std::ranges::find(chunks, type, &chunk_tally::type);
-				auto& tally = found != chunks.end()                    ? *found
-				              : chunks.size() < max_listed_chunk_types ? chunks.emplace_back(chunk_tally{type})
-				                                                       : other_chunks;
+				const auto found = std::ranges::find(st.chunks, type, &png_chunk_tally::type);
+				auto& tally = found != st.chunks.end()                      ? *found
+				              : st.chunks.size() < max_listed_chunk_types   ? st.chunks.emplace_back(png_chunk_tally{type})
+				                                                            : st.other_chunks;
 				++tally.count;
 				tally.bytes += length;
 			}
 
-			if (!seen_idat)
-			{
-				if (length > max_png_uint31) throw format_error("png chunk length out of range");
-				if (!is_valid_type(type)) throw format_error("invalid png chunk type");
-				if (!seen_ihdr && type != IHDR) throw format_error("png is missing IHDR");
-
-				// Every chunk before the image data is read whole, its CRC included.
-				if (type != IDAT && !chunk_fits) throw format_error("png chunk runs past the end of the file");
-
-				const auto palette = color_type == 3;
-
-				if (type == IHDR)
-				{
-					if (seen_ihdr || length != 13u || !crc_matches(r, pos + 4, length))
-						throw format_error("invalid png IHDR");
-
-					const auto* const ihdr = r.view(data_pos, 13).data();
-					if (!is_valid_ihdr(ihdr)) throw format_error("invalid png IHDR");
-
-					seen_ihdr = true;
-					result.width = load_be32(ihdr);
-					result.height = load_be32(ihdr + 4);
-					color_type = ihdr[9];
-					interlace = ihdr[12];
-
-					// The depth is a sample's, or a palette index's.
-					result.picture.chroma = (color_type & 2) != 0 ? chroma_format::rgb : chroma_format::gray;
-					result.picture.bit_depth = ihdr[8];
-					result.picture.alpha = (color_type & 4) != 0;
-					result.picture.palette = color_type == 3;
-
-					switch (color_type)
-					{
-					case 0: result.pixel_format = "gray"; break;
-					case 3: result.pixel_format = "palette"; break;
-					case 2: result.pixel_format = "rgb"; break;
-					case 6: result.pixel_format = "rgba"; break;
-					default: break;
-					}
-				}
-				else if (type == PLTE)
-				{
-					// A palette is fatal to get wrong only in an image that needs one. Elsewhere a bad
-					// one is ignored, and a damaged CRC is only a warning.
-					if (seen_plte || length > 768u || length % 3u != 0)
-					{
-						if (palette) throw format_error("invalid png PLTE");
-					}
-					else if ((color_type & 2) != 0)
-					{
-						if (palette && !crc_matches(r, pos + 4, length)) throw format_error("damaged png PLTE");
-						seen_plte = true;
-					}
-				}
-				else if (type == IDAT)
-				{
-					if (palette && !seen_plte) throw format_error("png palette image has no PLTE");
-					seen_idat = true;
-					result.success = true;
-				}
-				else if (type == IEND)
-				{
-					throw format_error("png has no image data");
-				}
-				else if (is_critical(type))
-				{
-					throw format_error("unknown critical png chunk");
-				}
-				else if (type == cICP)
-				{
-					// The first libpng keeps - before PLTE, of four bytes and an intact CRC, its matrix RGB's own -
-					// which decode_png maps by when it names PQ or HLG. One libpng refuses leaves room for another.
-					if (!have_cicp && !seen_plte && length == 4u && crc_matches(r, pos + 4, length))
-					{
-						const auto* const cicp = r.view(data_pos, 4).data();
-
-						if (cicp[2] == 0)
-						{
-							have_cicp = true;
-							result.hdr = hdr_transfer_of(cicp[1]).has_value();
-							result.colour_primaries = cicp[0];
-							result.colour_transfer = cicp[1];
-							cicp_values = std::array{cicp[0], cicp[1], cicp[2], cicp[3]};
-						}
-					}
-				}
-				else if (inspect && (type == cLLI || type == cLLi || type == mDCV || type == mDCv || type == sRGB))
-				{
-					// For the listing alone, each as the third edition lays it out, in ten-thousandths of a nit.
-					if (length <= 24u && crc_matches(r, pos + 4, length))
-					{
-						const auto* const data = r.view(data_pos, length).data();
-						if ((type == cLLI || type == cLLi) && length == 8u)
-							light_level = std::array{load_be32(data), load_be32(data + 4)};
-						else if ((type == mDCV || type == mDCv) && length == 24u)
-							mastering = std::array{load_be32(data + 20), load_be32(data + 16)};
-						else if (type == sRGB) has_srgb = true;
-					}
-				}
-				else if (type == iCCP)
-				{
-					// One profile, which must precede PLTE. A profile libpng refuses leaves room for a
-					// later one.
-					if (!have_profile && !seen_plte && length >= 3u + lz77_min)
-					{
-						if (document) document->working_bytes(length);
-
-						// libpng reads a profile's stream a little at a time and no further than the profile
-						// takes. A window of more than any profile's stream needs gives the same answer for all
-						// but one padded to outlast it, which is read whole as before - so a damaged length is
-						// never allocated whole.
-						const auto window = std::min<std::size_t>(length, max_metadata_chunk);
-						auto input_ended = false;
-						auto profile = read_icc_profile(r.view(data_pos, window), color_type, document, &input_ended);
-
-						if (profile.empty() && input_ended && window < length)
-						{
-							profile = read_icc_profile(r.view(data_pos, length), color_type, document);
-						}
-
-						if (!profile.empty())
-						{
-							result.metadata.icc = std::move(profile);
-							have_profile = true;
-						}
-					}
-				}
-				else if (type == eXIf)
-				{
-					if (!libpng_exif && length >= 4u && length <= png_chunk_max && crc_matches(r, pos + 4, length))
-					{
-						const auto data = r.view(data_pos, length);
-						if (is_tiff_header(data)) libpng_exif.emplace(data.begin(), data.end());
-					}
-				}
-				else if (type == acTL)
-				{
-					result.animated = true;
-					if (inspect && length >= 8u && crc_matches(r, pos + 4, length)) frames = r.be32(data_pos);
-				}
-				else if (type == tEXt || type == zTXt || type == iTXt)
-				{
-					// libpng reads a text chunk into one buffer within its allocation limit - with room for a
-					// terminator unless it is compressed - and skips a longer one unread.
-					const auto buffer = static_cast<std::size_t>(length) + (type == zTXt ? 0u : 1u);
-
-					if (buffer <= png_chunk_max && crc_matches(r, pos + 4, length))
-					{
-						auto text = libpng_text_chunk(type, r.view(data_pos, length));
-						if (text) libpng_xmp = std::move(text);
-					}
-				}
-			}
-
-			// The metadata walk reads whole chunks, and stops at the first that runs past the end.
+			if (!st.seen_idat) handle_pre_idat_chunk(r, st, pos, data_pos, length, type, chunk_fits);
 			if (file_size - pos < 12u || !chunk_fits) break;
 
-			if (document && (type == tEXt || type == zTXt || type == iTXt || type == chunk_type("iPTC") ||
-			                 type == chunk_type("iPSH") || type == chunk_type("pHYs")))
-			{
-				document->working_bytes(length);
-				if (length <= max_metadata_chunk && crc_matches(r, pos + 4, length))
-				{
-					const auto data = r.view(data_pos, length);
-					if (type == tEXt || type == zTXt || type == iTXt) document_text(*document, type, data);
-					else if (type == chunk_type("pHYs"))
-					{
-						if (length == 9 && data[8] == 1)
-						{
-							document->result.info.has_resolution = true;
-							document->result.info.pixels_per_meter_x = load_be32(data.data());
-							document->result.info.pixels_per_meter_y = load_be32(data.data() + 4);
-						}
-					}
-					else
-						document->output.metadata(type == chunk_type("iPTC") ? document_metadata::iptc
-						                                                     : document_metadata::photoshop,
-						                          data);
-				}
-			}
-
-			if (searching && (type == eXIf || type == tEXt || type == zTXt || type == iTXt))
-			{
-				// A metadata chunk that is oversized or damaged ends the walk's search.
-				if (length > max_metadata_chunk || !crc_matches(r, pos + 4, length))
-				{
-					searching = false;
-				}
-				else if (type == eXIf)
-				{
-					const auto exif = walk_exif_payload(r.view(data_pos, length));
-					if (!exif.empty()) walk_exif.emplace(exif.begin(), exif.end());
-				}
-				else
-				{
-					auto text = walk_text_chunk(type, r.view(data_pos, length));
-					if (text) walk_xmp = std::move(text);
-				}
-			}
-
+			handle_chunk_metadata(r, st, pos, data_pos, length, type);
 			pos = data_pos + length + 4u;
-			if (type == IEND || (seen_idat && !searching && !document && !inspect)) break;
+			if (type == IEND || (st.seen_idat && !st.searching && !document && !st.inspect)) break;
 		}
 
-		if (walk_exif) result.metadata.exif = std::move(*walk_exif);
-		else if (libpng_exif) result.metadata.exif = std::move(*libpng_exif);
+		if (st.walk_exif) result.metadata.exif = std::move(*st.walk_exif);
+		else if (st.libpng_exif) result.metadata.exif = std::move(*st.libpng_exif);
 
-		if (walk_xmp) result.metadata.xmp = std::move(*walk_xmp);
-		else if (libpng_xmp) result.metadata.xmp = std::move(*libpng_xmp);
+		if (st.walk_xmp) result.metadata.xmp = std::move(*st.walk_xmp);
+		else if (st.libpng_xmp) result.metadata.xmp = std::move(*st.libpng_xmp);
 
-		if (inspect)
-		{
-			auto& rows = result.structure;
-			add_structure_section(rows, "Summary", "png.summary", true);
-			add_structure_row(rows, "File size", std::format("{} bytes", file_size));
-			add_structure_row(rows, "Dimensions", std::format("{} x {}", result.width, result.height));
-			add_structure_row(rows, "Colour type", colour_type_text(color_type));
-			add_structure_row(rows, "Bit depth",
-			                  std::format("{} bits {}", result.picture.bit_depth,
-			                              color_type == 3 ? "an index" : "a sample"));
-			add_structure_row(rows, "Interlace", interlace == 1 ? "Adam7" : "none");
-			add_structure_row(rows, "Colour profile",
-			                  !result.metadata.icc.empty() ? "ICC"
-			                  : have_cicp                  ? "cICP (coded primaries and transfer)"
-			                  : has_srgb                   ? "sRGB"
-			                                               : "none");
-
-			// What the cICP says, as the decoder maps the picture by it where it names PQ or HLG.
-			if (cicp_values)
-			{
-				const auto& c = *cicp_values;
-				add_structure_row(rows, "Colour",
-				                  std::format("{}, {}, {} range", colour_primaries_text(c[0]), transfer_text(c[1]),
-				                              c[3] ? "full" : "limited"));
-			}
-
-			if (light_level)
-			{
-				add_structure_row(rows, "Content light level",
-				                  light_level_text((*light_level)[0] / 10000.0, (*light_level)[1] / 10000.0));
-			}
-
-			if (mastering)
-			{
-				add_structure_row(rows, "Mastering display",
-				                  std::format("{} to {}", nits_text((*mastering)[0] / 10000.0),
-				                              nits_text((*mastering)[1] / 10000.0)));
-			}
-
-			if (frames) add_structure_row(rows, "Animation", std::format("{} frames", *frames));
-
-			add_structure_section(rows, "Chunks", "png.chunks");
-
-			const auto add_tally = [&rows](const std::string& name, const chunk_tally& tally)
-			{
-				auto& row = add_row(rows, name,
-				                    tally.count == 1 ? std::format("{} bytes", tally.bytes)
-				                                     : std::format("{} chunks, {} bytes", tally.count, tally.bytes));
-				row.depth = 1;
-				row.id = std::format("png.chunk.{}", name);
-			};
-
-			for (const auto& tally : chunks)
-			{
-				const char name[] = {static_cast<char>(tally.type >> 24), static_cast<char>(tally.type >> 16),
-				                     static_cast<char>(tally.type >> 8), static_cast<char>(tally.type)};
-				add_tally(std::string(name, 4), tally);
-			}
-
-			if (other_chunks.count != 0) add_tally("others", other_chunks);
-			finish_structure_sections(rows);
-		}
+		if (st.inspect) populate_png_structure(st, file_size);
 
 		if (document)
 		{

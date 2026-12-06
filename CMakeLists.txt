@@ -6,13 +6,30 @@ project(libfiles LANGUAGES CXX VERSION 0.1.0)
 # Windows, Linux, x64, x86 and ARM64 - and leaves the CRT choice to them. Its codecs are optional:
 # each is fetched at a pinned SHA-256 and built by libfiles' own recipe in cmake/.
 option(LIBFILES_JPEG "Build libjpeg-turbo, for JPEG decoding and for consumers that link libfiles::jpeg" ON)
-option(LIBFILES_PNG "Build libpng and zlib-ng, for PNG decoding and for consumers that link libfiles::png and libfiles::zlib" ON)
+option(LIBFILES_PNG "Build libpng and zlib-ng, for PNG decoding, libfiles::png (encode_png), and consumers that link libfiles::libpng and libfiles::zlib" ON)
 option(LIBFILES_WEBP "Build libwebp, for WebP decoding and for consumers that link libfiles::webp" ON)
 option(LIBFILES_HEIF "Build libheif with libde265, dav1d and libaom, for HEIF decoding, AVIF encoding and for consumers that link libfiles::heif" ON)
 option(LIBFILES_JXL "Build libjxl with Highway, Brotli and skcms, for JPEG XL and for consumers that link libfiles::jxl" ON)
 option(LIBFILES_RAW "Build LibRaw with Adobe's DNG SDK, for consumers that link libfiles::raw and libfiles::dng" ON)
 option(LIBFILES_GIF "Build giflib for native animated GIF documents" ON)
 option(LIBFILES_TIFF "Build libtiff for native multi-page TIFF documents" ON)
+option(LIBFILES_BUILD_FUZZER "Build the libFuzzer harness target (libfiles_fuzzer)" OFF)
+
+if(LIBFILES_JPEG OR LIBFILES_PNG OR LIBFILES_WEBP OR LIBFILES_HEIF OR LIBFILES_JXL OR LIBFILES_RAW OR LIBFILES_GIF OR LIBFILES_TIFF)
+    enable_language(C)
+endif()
+
+# Release and RelWithDebInfo are compiled for speed with full inlining. CMake's MSVC RelWithDebInfo downgrades
+# /O2's implied /Ob2 to /Ob1, which limits inlining to functions marked inline; replace /Ob1 with /Ob2 rather than
+# appending (which triggers D9025) for C and C++ before any library or codec is added.
+if(MSVC)
+    foreach(_lf_lang IN ITEMS C CXX)
+        if(DEFINED CMAKE_${_lf_lang}_FLAGS_RELWITHDEBINFO)
+            string(REGEX REPLACE "(^| )/Ob1( |$)" "\\1/Ob2\\2"
+                CMAKE_${_lf_lang}_FLAGS_RELWITHDEBINFO "${CMAKE_${_lf_lang}_FLAGS_RELWITHDEBINFO}")
+        endif()
+    endforeach()
+endif()
 
 if(LIBFILES_JPEG)
     include(cmake/jpeg.cmake)
@@ -110,11 +127,9 @@ set(_lf_sources
     src/photoshop_internal.h
     src/photo_internal.h
     src/photo_values.cpp
-    src/pixels.cpp
     src/pixels_internal.h
     src/properties.cpp
     src/reader.cpp
-    src/result.cpp
     src/riff_internal.h
     src/scan.cpp
     src/scan_gif_bmp.cpp
@@ -179,6 +194,19 @@ set(_lf_sources
     src/zlib.cpp
 )
 list(TRANSFORM _lf_sources PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+set(_lf_png_encoder_sources
+    include/libfiles/encode.h
+    include/libfiles/pixels.h
+    include/libfiles/result.h
+    include/libfiles/stream.h
+    src/encode_internal.h
+    src/encode_png.cpp
+    src/hdr_internal.h
+    src/pixels.cpp
+    src/pixels_internal.h
+    src/result.cpp
+)
+list(TRANSFORM _lf_png_encoder_sources PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 add_subdirectory(src)
 add_library(libfiles::libfiles ALIAS libfiles)
 
@@ -189,7 +217,7 @@ endforeach()
 configure_file(cmake/version.h.in "${CMAKE_CURRENT_BINARY_DIR}/include/libfiles/version.h" @ONLY)
 target_sources(libfiles PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/include/libfiles/version.h")
 
-target_compile_features(libfiles PUBLIC cxx_std_20)
+target_compile_features(libfiles PUBLIC cxx_std_23)
 target_include_directories(libfiles PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}/include")
 
 if(LIBFILES_JPEG)
@@ -199,9 +227,23 @@ if(LIBFILES_JPEG)
 endif()
 
 if(LIBFILES_PNG)
-    target_sources(libfiles PRIVATE src/decode_png.cpp src/encode_png.cpp)
-    target_link_libraries(libfiles PRIVATE libfiles::png)
+    add_library(libfiles::png ALIAS libfiles_png)
+    target_sources(libfiles_png PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/include/libfiles/version.h")
+    target_compile_features(libfiles_png PUBLIC cxx_std_23)
+    target_include_directories(libfiles_png PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}/include")
+    target_link_libraries(libfiles_png PRIVATE libfiles::libpng libfiles::zlib)
+    set_target_properties(libfiles_png PROPERTIES OUTPUT_NAME files_png)
+    if(MSVC)
+        target_compile_options(libfiles_png PRIVATE /EHs /W4 /permissive- /utf-8)
+    else()
+        target_compile_options(libfiles_png PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+
+    target_sources(libfiles PRIVATE src/decode_png.cpp)
+    target_link_libraries(libfiles PRIVATE libfiles_png libfiles::libpng)
     target_compile_definitions(libfiles PRIVATE LIBFILES_PNG)
+else()
+    target_sources(libfiles PRIVATE src/pixels.cpp src/result.cpp)
 endif()
 
 if(LIBFILES_WEBP)
@@ -290,6 +332,7 @@ if(PROJECT_IS_TOP_LEVEL)
         tests/media_tests.cpp
         tests/media_video_tests.cpp
         tests/test.h
+        tests/test_temp.h
         tests/main.cpp
         tests/mp4_write_tests.cpp
         tests/photo_write_tests.cpp
@@ -313,7 +356,7 @@ if(PROJECT_IS_TOP_LEVEL)
     endif()
 
     if(LIBFILES_PNG)
-        target_link_libraries(libfiles_tests PRIVATE libfiles::png)
+        target_link_libraries(libfiles_tests PRIVATE libfiles::libpng)
         target_compile_definitions(libfiles_tests PRIVATE LIBFILES_PNG)
     endif()
 
@@ -370,4 +413,34 @@ if(PROJECT_IS_TOP_LEVEL)
     add_test(NAME libfiles-dependency-arguments
         COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/dependency_arguments.cmake")
     set_tests_properties(libfiles-dependency-arguments PROPERTIES LABELS "libfiles;headless")
+
+    if(LIBFILES_PNG)
+        add_executable(libfiles_png_tests tests/png_standalone_tests.cpp)
+        target_link_libraries(libfiles_png_tests PRIVATE libfiles::png)
+        if(MSVC)
+            target_compile_options(libfiles_png_tests PRIVATE /EHsc /W4 /permissive- /utf-8)
+        else()
+            target_compile_options(libfiles_png_tests PRIVATE -Wall -Wextra)
+        endif()
+        add_test(NAME libfiles-png-standalone COMMAND libfiles_png_tests)
+        set_tests_properties(libfiles-png-standalone PROPERTIES LABELS "libfiles;headless")
+    endif()
+
+    if(LIBFILES_BUILD_FUZZER)
+        add_executable(libfiles_fuzzer tests/fuzz_libfiles.cpp)
+        target_link_libraries(libfiles_fuzzer PRIVATE libfiles::libfiles)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT MSVC)
+            target_compile_options(libfiles_fuzzer PRIVATE -Wall -Wextra)
+            if(NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize=.*fuzzer" AND NOT CMAKE_EXE_LINKER_FLAGS MATCHES "-fsanitize=.*fuzzer")
+                target_link_options(libfiles_fuzzer PRIVATE -fsanitize=fuzzer)
+            endif()
+        else()
+            target_compile_definitions(libfiles_fuzzer PRIVATE LIBFILES_FUZZER_STANDALONE)
+            if(MSVC)
+                target_compile_options(libfiles_fuzzer PRIVATE /EHsc /W4 /permissive- /utf-8)
+            else()
+                target_compile_options(libfiles_fuzzer PRIVATE -Wall -Wextra)
+            endif()
+        endif()
+    endif()
 endif()

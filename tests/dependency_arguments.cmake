@@ -1,7 +1,7 @@
 # Purpose: Keep archive pin updates rebuildable: dd hands every archive's recipe the extraction time rather
 # than the archive's own file times, so a pin change rebuilds what was compiled from the old archive.
 cmake_minimum_required(VERSION 3.24)
-include("${CMAKE_CURRENT_LIST_DIR}/../.dd/dependencies.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/dependencies.cmake")
 
 set(manifest "${CMAKE_CURRENT_LIST_DIR}/../cmake/dd-dependencies.json")
 file(READ "${manifest}" declarations)

@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/ZacWalk/libfiles/actions/workflows/ci.yml/badge.svg)](https://github.com/ZacWalk/libfiles/actions/workflows/ci.yml)
 
-A C++20 library for reading and updating media files: fast metadata scans, XMP,
+A C++23 library for reading and updating media files: fast metadata scans, XMP,
 EXIF and IPTC, still-image decoding and encoding, camera raw, and safe metadata
 updates to images, audio and video. It uses only the standard library and the
 codecs it fetches - no OS or UI dependency. The application supplies a
@@ -55,6 +55,14 @@ target_link_libraries(app PRIVATE libfiles::libfiles)
 
 `FETCHCONTENT_SOURCE_DIR_LIBFILES` set to a local checkout builds it in place of
 the pinned commit.
+
+Consumers that only encode PNGs (such as fast-draw and zpilot) can link the
+lightweight `libfiles::png` target instead of `libfiles::libfiles`. Built
+whenever `LIBFILES_PNG` is `ON`, `libfiles::png` compiles only `encode_png`,
+`pixels`, `result` and its private libpng/zlib-ng dependencies (`libfiles::libpng`
+remains the raw libpng codec target). With `EXCLUDE_FROM_ALL`, linking
+`libfiles::png` avoids building the rest of `libfiles` and the other codecs
+without having to toggle every other `LIBFILES_*` option off.
 
 No call throws for a malformed file, a failing stream or codec, or a request it
 cannot meet: only `std::bad_alloc` escapes, and what the application's own
@@ -135,11 +143,12 @@ else
 
 ## Building and testing
 
-MSVC on Windows and GCC on Linux, for x64, x86 and ARM64. The vendored
-[dd](https://github.com/ZacWalk/dd) builds and tests x64:
+MSVC on Windows, GCC on Linux and Clang on macOS, for x64, x86 and ARM64. The
+repo's `dd` wrappers (`.\dd.ps1` on Windows, `./dd` on Linux/macOS) drive CMake
+and CTest through `CMakePresets.json`:
 
 ```pwsh
-.\dd.ps1 build            # Debug and Release
+.\dd.ps1 build            # Debug and Release (./dd build on Linux/macOS)
 .\dd.ps1 test             # the libfiles suite in both
 ```
 
@@ -149,6 +158,11 @@ libfiles' own recipe in `cmake/`. An application links the codec targets too, so
 it has one copy of each. The CRT is the consumer's choice.
 [docs/design.md](docs/design.md#codecs) lists the options and targets, how each
 codec is configured, and what SIMD each builds for x64, x86 and ARM64.
+
+To build the first-party fuzz target (`tests/fuzz_libfiles.cpp`, exercising
+`identify`, `scan`, `scan_media`, bounded `decode`, and the EXIF/IPTC/XMP/ICC
+parsers), configure with `-DLIBFILES_BUILD_FUZZER=ON` (links `-fsanitize=fuzzer`
+under Clang, or builds a standalone corpus runner on other toolchains).
 
 ## Documentation
 
@@ -163,7 +177,7 @@ MPL-2.0; see [LICENSE](LICENSE). A program that links libfiles statically may be
 under any licence. Changes to libfiles' own files stay under the MPL-2.0, and
 anyone distributing a program that includes libfiles must tell its recipients
 where to get libfiles' source code. Each fetched codec keeps its own licence and
-notices; the vendored dd build driver (`dd.ps1`, `.dd/`) is MIT.
+notices.
 
 These files keep the LGPL of the code they were ported from, as
 LGPL-2.1-or-later ([licences/LGPL-2.1.txt](licences/LGPL-2.1.txt)):

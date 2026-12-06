@@ -974,8 +974,7 @@ namespace libfiles
 		{
 			if (packet.empty()) return;
 			xmp::meta meta;
-			if (parse_property_packet(meta, packet))
-				overlay(result.values, properties_from_xmp(meta));
+			if (parse_property_packet(meta, packet)) overlay(result.values, properties_from_xmp(meta));
 			else if (result)
 			{
 				const auto status = meta.status();
@@ -984,8 +983,7 @@ namespace libfiles
 			}
 		}
 
-		template <class Scan>
-		properties_result scan_status(const Scan& scanned)
+		template <class Scan> properties_result scan_status(const Scan& scanned)
 		{
 			if (scanned.error_code != error::none) return properties_failure(scanned.error_code, scanned.error);
 			if (!scanned.success || !scanned.error.empty()) return properties_failure(error::malformed, scanned.error);
@@ -1000,8 +998,7 @@ namespace libfiles
 		if (scanned.tiff_metadata) overlay(values, properties_from_exif(*scanned.tiff_metadata));
 		else if (!scanned.metadata.exif.empty())
 			overlay(values, properties_from_exif(read_exif(scanned.metadata.exif)));
-		if (!scanned.metadata.iptc.empty())
-			overlay(values, properties_from_iptc(read_iptc(scanned.metadata.iptc)));
+		if (!scanned.metadata.iptc.empty()) overlay(values, properties_from_iptc(read_iptc(scanned.metadata.iptc)));
 		add_packet(result, scanned.metadata.xmp);
 		if (!values.orientation) values.orientation = scanned.orientation;
 		return result;
@@ -1022,8 +1019,7 @@ namespace libfiles
 		try
 		{
 			const auto& type = info(detail::identify_reader(r));
-			if (type.media != media_format::unknown)
-				return read_properties(scan_media(r, scan_intent::index, limits));
+			if (type.media != media_format::unknown) return read_properties(scan_media(r, scan_intent::index, limits));
 			if (can_scan(type.image)) return read_properties(scan(r, scan_intent::index, limits));
 			return properties_failure(error::unsupported);
 		}

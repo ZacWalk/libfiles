@@ -195,8 +195,8 @@ TEST("xmp moves explicit aliases to their actual properties")
 	CHECK_STR(get(m, ns::exif, "DateTimeDigitized"), "2020-01-02T03:04:05");
 	CHECK_STR(get(m, ns::tiff, "Artist"), "Ann");
 
-	CHECK(dump(m).find("tiff:") == std::string::npos);
-	CHECK(dump(m).find("exif:DateTimeDigitized") == std::string::npos);
+	CHECK(!dump(m).contains("tiff:"));
+	CHECK(!dump(m).contains("exif:DateTimeDigitized"));
 }
 
 TEST("xmp drops an alias whose actual property exists")
@@ -520,16 +520,16 @@ TEST("xmp serializes in the toolkit's layout")
 
 	const auto sidecar = *m.serialize({.omit_packet_wrapper = true});
 	CHECK(sidecar.starts_with("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\""));
-	CHECK(sidecar.find("<xmp:Rating>4</xmp:Rating>") != std::string::npos);
-	CHECK(sidecar.find("<rdf:li xml:lang=\"x-default\">A &amp; &lt;B&gt;</rdf:li>") != std::string::npos);
-	CHECK(sidecar.find("xpacket") == std::string::npos);
+	CHECK(sidecar.contains("<xmp:Rating>4</xmp:Rating>"));
+	CHECK(sidecar.contains("<rdf:li xml:lang=\"x-default\">A &amp; &lt;B&gt;</rdf:li>"));
+	CHECK(!sidecar.contains("xpacket"));
 
 	const auto wrapped = *m.serialize();
 	CHECK(wrapped.starts_with("<?xpacket begin=\"\xEF\xBB\xBF\""));
 	CHECK(wrapped.ends_with("<?xpacket end=\"w\"?>"));
 
 	const auto compact = *m.serialize({.use_compact_format = true});
-	CHECK(compact.find("xmp:Rating=\"4\"") != std::string::npos);
+	CHECK(compact.contains("xmp:Rating=\"4\""));
 
 	const auto exact = *m.serialize({.exact_packet_length = true, .padding = 4096});
 	CHECK_EQ(exact.size(), std::size_t{4096});

@@ -8,7 +8,7 @@ its own rules.
 
 ## Non-negotiables
 
-- **Standard C++20 only.** No OS header, application type or third-party library
+- **Standard C++23 only.** No OS header, application type or third-party library
   in the public API. Files are reached through an interface the caller supplies
   (`stream.h`), so it builds on Windows and Linux, for x64, x86 and ARM64.
 - **Codecs are fetched, not vendored, and built by libfiles' own recipes**

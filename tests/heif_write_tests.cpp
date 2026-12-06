@@ -592,7 +592,7 @@ TEST("a heif holding an image sequence moves its tracks' chunk offsets with the 
 	                            .b;
 	const auto refused = update(make_heif(fragmented), rated(2));
 	CHECK(!refused.plan.ok());
-	CHECK(refused.plan.error.find("fragmented") != std::string::npos);
+	CHECK(refused.plan.error.contains("fragmented"));
 
 	// A packet that fits moves nothing, so it is patched.
 	auto padded = simple_heic();

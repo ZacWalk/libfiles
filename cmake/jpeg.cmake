@@ -12,7 +12,7 @@
 # Without NASM, and on other architectures, the C paths are built - the same pixels, more slowly.
 
 include_guard(GLOBAL)
-include("${CMAKE_CURRENT_LIST_DIR}/../.dd/dependencies.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/dependencies.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/arch.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/nasm.cmake")
 
@@ -104,6 +104,8 @@ elseif(_lf_jpeg_simd_dir)
         set(_lf_jpeg_asm_abi "-D__x86_64__ -DWIN64 -UWIN32")
     elseif(WIN32)
         set(_lf_jpeg_asm_abi "-DWIN32")
+    elseif(APPLE AND _lf_jpeg_simd_dir STREQUAL "x86_64")
+        set(_lf_jpeg_asm_abi "-D__x86_64__ -DMACHO")
     elseif(_lf_jpeg_simd_dir STREQUAL "x86_64")
         set(_lf_jpeg_asm_abi "-D__x86_64__ -DELF")
     else()

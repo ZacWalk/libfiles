@@ -897,8 +897,8 @@ namespace libfiles
 
 				// Adjust destination parameters if required by transform options;
 				// also find out which set of coefficient arrays will hold the output.
-				auto* const dst_coef_arrays = jtransform_adjust_parameters(&_state->dinfo, &cinfo,
-				                                      src_coef_arrays, &transformoption);
+				auto* const dst_coef_arrays = jtransform_adjust_parameters(&_state->dinfo, &cinfo, src_coef_arrays,
+				                                                           &transformoption);
 
 				// Start compressor (note no image data is actually written here)
 				jpeg_write_coefficients(&cinfo, dst_coef_arrays);
@@ -1079,7 +1079,7 @@ namespace libfiles
 			destination.optimize_coding = options.optimize_coding ? TRUE : FALSE;
 			if (options.progressive) jpeg_simple_progression(&destination);
 			auto* const destination_coefficients = jtransform_adjust_parameters(&_state->dinfo, &destination,
-			                                               source_coefficients, &transformoption);
+			                                                                    source_coefficients, &transformoption);
 			if (options.density)
 			{
 				destination.density_unit = static_cast<UINT8>(options.density->unit);

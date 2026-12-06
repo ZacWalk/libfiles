@@ -20,7 +20,7 @@
 # the same pictures more slowly.
 
 include_guard(GLOBAL)
-include("${CMAKE_CURRENT_LIST_DIR}/../.dd/dependencies.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/dependencies.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/arch.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/nasm.cmake")
 
@@ -243,11 +243,18 @@ elseif(_lf_arm64)
                                     ${_lf_aom_neon_dotprod} ${_lf_aom_neon_i8mm})
     target_include_directories(libfiles-aom PRIVATE "${_lf_aom_cmake}/arm64")
 
-    # Neon is AArch64's baseline. MSVC compiles the extensions' intrinsics as they are.
-    if(NOT MSVC)
+    # Neon is AArch64's baseline. MSVC compiles the extensions' intrinsics as they are; AppleClang on Apple
+    # Silicon enables CRC32 and dotprod in its baseline and rejects -march=armv8-a+... on arm64-apple-darwin.
+    if(NOT MSVC AND NOT APPLE)
         set_source_files_properties(${_lf_aom_arm_crc32} PROPERTIES COMPILE_OPTIONS "-march=armv8-a+crc")
         set_source_files_properties(${_lf_aom_neon_dotprod} PROPERTIES COMPILE_OPTIONS "-march=armv8.2-a+dotprod")
         set_source_files_properties(${_lf_aom_neon_i8mm} PROPERTIES COMPILE_OPTIONS "-march=armv8.2-a+dotprod+i8mm")
+    elseif(APPLE)
+        include(CheckCCompilerFlag)
+        check_c_compiler_flag("-mcpu=apple-m2" _lf_aom_apple_i8mm)
+        if(_lf_aom_apple_i8mm)
+            set_source_files_properties(${_lf_aom_neon_i8mm} PROPERTIES COMPILE_OPTIONS "-mcpu=apple-m2")
+        endif()
     endif()
 else()
     add_library(libfiles-aom STATIC ${_lf_aom_sources} "${_lf_aom_cmake}/config/aom_config.c")

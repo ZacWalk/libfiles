@@ -8,7 +8,7 @@
 # cmake/dng/. The fetched tree is upstream's own, unmodified. cmake/raw.cmake includes this.
 
 include_guard(GLOBAL)
-include("${CMAKE_CURRENT_LIST_DIR}/../.dd/dependencies.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/dependencies.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/zlib.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/jxl.cmake")
 
@@ -61,9 +61,16 @@ if(WIN32)
     target_compile_definitions(libfiles-dng PRIVATE UNICODE _UNICODE)
 endif()
 
-target_compile_features(libfiles-dng PUBLIC cxx_std_20)
+target_compile_features(libfiles-dng PUBLIC cxx_std_23)
 set_target_properties(libfiles-dng PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # Upstream is not warning-clean, and it is not libfiles' to fix. The backend is built as part of the SDK,
 # as it always was, under its warnings.
+if(MSVC)
+    target_compile_options(libfiles-dng PRIVATE /EHsc)
+    # The preview header's inline constructor owns tags it only forward-declares. MSVC's STL
+    # instantiates their deletion there, so their definitions must precede that header.
+    set_source_files_properties("${_lf_dng_src}/dng_preview.cpp"
+        PROPERTIES COMPILE_OPTIONS /FIdng_image_writer.h)
+endif()
 target_compile_options(libfiles-dng PRIVATE -w)

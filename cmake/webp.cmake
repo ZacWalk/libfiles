@@ -10,7 +10,7 @@
 # defined, so a decode runs on the caller's thread alone.
 
 include_guard(GLOBAL)
-include("${CMAKE_CURRENT_LIST_DIR}/../.dd/dependencies.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/dependencies.cmake")
 
 enable_language(C)
 

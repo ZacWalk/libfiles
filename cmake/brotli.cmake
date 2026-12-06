@@ -4,7 +4,7 @@
 # c/enc. The fetched tree is upstream's own, unmodified. cmake/jxl.cmake includes this.
 
 include_guard(GLOBAL)
-include("${CMAKE_CURRENT_LIST_DIR}/../.dd/dependencies.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/dependencies.cmake")
 
 enable_language(C)
 

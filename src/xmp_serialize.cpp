@@ -79,7 +79,7 @@ namespace libfiles::xmp
 		                           std::string& used, const int indent)
 		{
 			const auto bounded = ':' + prefix;
-			if (used.find(bounded) != std::string::npos) return;
+			if (used.contains(bounded)) return;
 
 			w.out += w.newline;
 			w.indent(indent);

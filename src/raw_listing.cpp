@@ -297,8 +297,8 @@ namespace libfiles::detail
 			if (!val1.empty())
 			{
 				if (val1.find_first_of(": \t\'\"") == std::string_view::npos) val = val1;
-				else if (val1.find('"') == std::string_view::npos) val = std::format("\"{}\"", val1);
-				else if (val1.find('\'') == std::string_view::npos) val = std::format("'{}'", val1);
+				else if (!val1.contains('"')) val = std::format("\"{}\"", val1);
+				else if (!val1.contains('\'')) val = std::format("'{}'", val1);
 				else val = val1;
 			}
 

@@ -464,7 +464,7 @@ namespace
 	// Where bytes first appear in a file.
 	std::uint64_t find(const bytes& file, const bytes& what)
 	{
-		const auto at = std::search(file.begin(), file.end(), what.begin(), what.end());
+		const auto at = std::ranges::search(file, what).begin();
 		return static_cast<std::uint64_t>(at - file.begin());
 	}
 

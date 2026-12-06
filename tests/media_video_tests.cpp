@@ -123,7 +123,7 @@ namespace
 
 	bool contains(const bytes& data, const bytes& run)
 	{
-		return std::search(data.begin(), data.end(), run.begin(), run.end()) != data.end();
+		return std::ranges::search(data, run).begin() != data.end();
 	}
 
 	bytes first(const bytes& data, const std::size_t n)

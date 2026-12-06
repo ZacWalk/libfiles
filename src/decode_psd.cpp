@@ -10,6 +10,7 @@
 #include "decode_internal.h"
 #include "document_internal.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -501,7 +502,7 @@ namespace libfiles::detail
 				auto* pixels = row(y);
 				if (mode == bitmap_mode)
 				{
-					std::fill(bitmap.begin(), bitmap.end(), std::uint8_t{0});
+					std::ranges::fill(bitmap, std::uint8_t{0});
 					for (int x = 0; x < cx; ++x)
 						if (pixels[x] == 0) bitmap[x / 8] |= static_cast<std::uint8_t>(1u << (7 - x % 8));
 					document->row(y, bitmap);

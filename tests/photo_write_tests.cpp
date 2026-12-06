@@ -322,7 +322,7 @@ TEST("iptc is written as UTF-8 and existing 8-bit text keeps its meaning")
 	for (const auto& d : datasets)
 		if (d.record == 2 && d.number == 25) ++keywords;
 	CHECK_EQ(keywords, 2);
-	CHECK(to_string(*out.iptc).find("old") == std::string::npos);
+	CHECK(!to_string(*out.iptc).contains("old"));
 
 	libfiles::detail::photo_legacy refused;
 	libfiles::detail::apply_photo_legacy(e, old.b, false, refused);
@@ -469,7 +469,7 @@ namespace
 		const bytes signature{0xFF, 0xE2};
 		const auto mpf = to_bytes(std::string_view("MPF\0", 4));
 
-		for (auto at = std::search(jpeg.begin(), jpeg.end(), signature.begin(), signature.end()); at != jpeg.end();
+		for (auto at = std::ranges::search(jpeg, signature).begin(); at != jpeg.end();
 		     at = std::search(at + 2, jpeg.end(), signature.begin(), signature.end()))
 		{
 			if (!std::equal(mpf.begin(), mpf.end(), at + 4)) continue;
@@ -485,7 +485,7 @@ namespace
 	std::size_t count_of(const bytes& jpeg, const std::string_view text)
 	{
 		std::size_t n = 0;
-		for (auto at = std::search(jpeg.begin(), jpeg.end(), text.begin(), text.end()); at != jpeg.end();
+		for (auto at = std::ranges::search(jpeg, text).begin(); at != jpeg.end();
 		     at = std::search(at + 1, jpeg.end(), text.begin(), text.end()))
 		{
 			++n;

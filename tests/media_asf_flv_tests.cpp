@@ -888,7 +888,7 @@ TEST("media asf keeps a hidden stream declared in its extended stream properties
 
 	const auto hidden_row = std::ranges::find_if(s.structure, [](const libfiles::structure_row& row)
 	{ return row.key == "Stream 3"; });
-	CHECK(hidden_row != s.structure.end() && hidden_row->value.find("hidden") != std::string::npos);
+	CHECK(hidden_row != s.structure.end() && hidden_row->value.contains("hidden"));
 }
 
 TEST("media asf takes a stream's language from its WM/Language record when the Language List gives none")
@@ -1024,7 +1024,7 @@ TEST("media asf reports its structure")
 	CHECK(row("Preroll") && row("Preroll")->value == "3100 ms");
 	CHECK(row("Flags") && row("Flags")->value == "seekable");
 	CHECK(row("Language List") && row("Language List")->depth == 2);
-	CHECK(row("Stream 1") && row("Stream 1")->value.find("encrypted") != std::string::npos);
+	CHECK(row("Stream 1") && row("Stream 1")->value.contains("encrypted"));
 	CHECK(row("Data") && row("Data")->value == std::format("offset {}, 150 bytes", load_le64(file, 16)));
 
 	// Indexing reports none of it.

@@ -42,14 +42,24 @@ namespace libfiles::xmp::detail
 			}
 		}
 
+		struct string_hash
+		{
+			using is_transparent = void;
+
+			static std::size_t operator()(const std::string_view s) noexcept
+			{
+				return std::hash<std::string_view>{}(s);
+			}
+		};
+
 		struct namespace_table
 		{
 			std::shared_mutex lock;
-			std::unordered_map<std::string, std::string> uri_to_prefix;
-			std::unordered_map<std::string, std::string> prefix_to_uri;
+			std::unordered_map<std::string, std::string, string_hash, std::equal_to<>> uri_to_prefix;
+			std::unordered_map<std::string, std::string, string_hash, std::equal_to<>> prefix_to_uri;
 			// Per suggested prefix, the last numbered one given out. Prefixes are never removed, so every
 			// number below it is taken and the next free one is found from here, as it would be from 1.
-			std::unordered_map<std::string, int> last_suffix;
+			std::unordered_map<std::string, int, string_hash, std::equal_to<>> last_suffix;
 
 			namespace_table()
 			{
@@ -122,7 +132,7 @@ namespace libfiles::xmp::detail
 			// Caller holds the write lock.
 			std::string define(const std::string_view uri, const std::string_view suggested)
 			{
-				const auto found = uri_to_prefix.find(std::string(uri));
+				const auto found = uri_to_prefix.find(uri);
 				if (found != uri_to_prefix.end()) return found->second;
 
 				std::string base(suggested);
@@ -345,10 +355,9 @@ namespace libfiles::xmp::detail
 				{
 					position->parent = parent;
 					position->is_qualifier = false;
-					position->index = static_cast<std::size_t>(
-						std::find_if(parent->children.begin(), parent->children.end(), [next](const auto& c) {
-						return c.get() == next;
-					}) - parent->children.begin());
+					position->index = static_cast<std::size_t>(std::ranges::find_if(parent->children,
+					                                                                [next](const auto& c)
+					{ return c.get() == next; }) - parent->children.begin());
 				}
 			}
 			else if (kind == qualifier_step)
@@ -358,10 +367,9 @@ namespace libfiles::xmp::detail
 				{
 					position->parent = parent;
 					position->is_qualifier = true;
-					position->index = static_cast<std::size_t>(
-						std::find_if(parent->qualifiers.begin(), parent->qualifiers.end(), [next](const auto& c) {
-						return c.get() == next;
-					}) - parent->qualifiers.begin());
+					position->index = static_cast<std::size_t>(std::ranges::find_if(parent->qualifiers,
+					                                                                [next](const auto& c)
+					{ return c.get() == next; }) - parent->qualifiers.begin());
 				}
 			}
 			else
@@ -445,7 +453,7 @@ namespace libfiles::xmp::detail
 	{
 		auto& table = namespaces();
 		std::shared_lock lock(table.lock);
-		const auto found = table.uri_to_prefix.find(std::string(uri));
+		const auto found = table.uri_to_prefix.find(uri);
 		if (found == table.uri_to_prefix.end()) return false;
 		if (prefix) *prefix = found->second;
 		return true;
@@ -775,8 +783,7 @@ namespace libfiles::xmp::detail
 		{
 			node_position at;
 			at.parent = tree;
-			at.index = static_cast<std::size_t>(std::find_if(tree->children.begin(), tree->children.end(),
-			                                                 [schema](const auto& c)
+			at.index = static_cast<std::size_t>(std::ranges::find_if(tree->children, [schema](const auto& c)
 			{ return c.get() == schema; }) - tree->children.begin());
 			return at;
 		};
