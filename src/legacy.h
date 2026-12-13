@@ -171,6 +171,9 @@ namespace libfiles::detail
 		tiff_editor* exif = nullptr;
 		// The IPTC block, set when it changes. Empty means the file gains none.
 		std::optional<bytes> iptc;
+		// Whether Windows' own tags - XPTitle, XPSubject, XPComment, XPKeywords - are written beside the fields they
+		// repeat: a block that has to keep its size can have room for a field and none for Windows' tag beside it.
+		bool windows_tags = true;
 	};
 
 	// Writes the edit's fields into the EXIF editor and, unless the file must not carry IPTC, into the
@@ -180,6 +183,10 @@ namespace libfiles::detail
 
 	// True when the edit sets a field EXIF holds.
 	bool touches_exif(const legacy_edits& edits);
+
+	// True when the edit sets a field EXIF holds besides Windows' own title and comment, so that an EXIF the writer
+	// cannot edit fails the edit. A title or comment alone leaves such an EXIF as it is, for the packet to hold.
+	bool needs_exif(const legacy_edits& edits);
 
 	// True when the edit sets a field IPTC holds.
 	bool touches_iptc(const legacy_edits& edits);

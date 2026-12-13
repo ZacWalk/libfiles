@@ -94,7 +94,9 @@ namespace libfiles
 		std::optional<std::string> country;
 		std::optional<std::string> credit;
 		std::optional<std::string> source;
-		// What audio and video tags hold - ID3 frames, RIFF INFO - beside the packet.
+		// What audio and video tags hold - ID3 frames, RIFF INFO - beside the packet. A photo keeps its comment in
+		// Windows' XPComment too, and in a UserComment its EXIF already holds; its title and description go to
+		// Windows' XPTitle and XPSubject.
 		std::optional<std::string> artist;
 		std::optional<std::string> album;
 		std::optional<std::string> album_artist;

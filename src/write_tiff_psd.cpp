@@ -135,11 +135,18 @@ namespace libfiles::detail
 
 			reader exif_reader(exif);
 			tiff_editor editor;
-			if (!editor.open(exif_reader)) throw format_error("the PSD's EXIF block cannot be read");
 
-			photo_legacy legacy{&editor};
-			apply_photo_legacy(update.legacy, {}, false, legacy);
-			set(0x0422, apply_changes(exif, editor.changes(exif.size())));
+			// Windows' own title and comment alone leave an EXIF that cannot be read as it is, for the packet to hold.
+			if (editor.open(exif_reader))
+			{
+				photo_legacy legacy{&editor};
+				apply_photo_legacy(update.legacy, {}, false, legacy);
+				set(0x0422, apply_changes(exif, editor.changes(exif.size())));
+			}
+			else if (needs_exif(update.legacy))
+			{
+				throw format_error("the PSD's EXIF block cannot be read");
+			}
 		}
 
 		if (touches_iptc(update.legacy))

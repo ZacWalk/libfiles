@@ -399,7 +399,8 @@ decoded however a camera or Windows wrote it - ASCII, UTF-8, a UserComment
 marked `UNICODE`, the UTF-16 of an unmarked tag, the UTF-16LE Windows stores as
 bytes in its XP tags - and binary text reads as empty.
 `exif_metadata::altitude` is 0 both at sea level and where the block gives
-none.
+none. Windows' own XPComment and XPSubject are kept apart as well as standing in
+for a missing UserComment and ImageDescription, since Explorer shows them first.
 
 Every TIFF directory libfiles reads for what it says is read with that parser's
 entries: an EXIF block for `read_exif` and `summarize_exif`, and a TIFF file's
@@ -554,7 +555,8 @@ writes only the span that changes: a rating is a byte or two.
   as its segments, refusing unless each is the size it was. So in such a file
   those boxes keep their size: a packet that cannot be written at its old length
   is refused, an EXIF field that would grow the block is left for the packet to
-  hold, and an orientation is written only where that EXIF holds one to turn
+  hold - written without Windows' own tag beside it where that tag is what would
+  grow it - and an orientation is written only where that EXIF holds one to turn
   with it, so the JPEG given back turns with the file.
 - **HEIF and AVIF**: the packet in the XMP item the scan reads from the primary
   image, and the EXIF in its first Exif item. A file without a packet gains one
@@ -652,14 +654,18 @@ writes only the span that changes: a rating is a byte or two.
   move with the media.
 
 Outside the packet an edit is semantic (`legacy_edits`): each field it sets is
-written to every place the format keeps it - a title to IPTC's Object Name, a
-description to EXIF's ImageDescription and IPTC's Caption, tags to IPTC's
-Keywords and Windows' XPKeywords, a rating to EXIF's Rating and RatingPercent,
-dates, GPS and the orientation to EXIF. Nothing the edit does not set is
-written: legacy metadata is neither imported into the packet before a write nor
-exported from it after; IPTC and EXIF are created only when an edit writes a
-field they hold; and the packet keeps its `exif:` and `tiff:` properties, which
-the toolkit deletes once it has copied them into EXIF.
+written to every place the format keeps it - a title to IPTC's Object Name and
+Windows' XPTitle, a description to EXIF's ImageDescription, IPTC's Caption and
+Windows' XPSubject, a comment to Windows' XPComment and to a UserComment the
+block already holds, tags to IPTC's Keywords and Windows' XPKeywords, a rating
+to EXIF's Rating and RatingPercent, dates, GPS and the orientation to EXIF. Nothing the edit does not
+set is written: legacy metadata is neither imported into the packet before a
+write nor exported from it after; IPTC and EXIF are created only when an edit
+writes a field they hold; and the packet keeps its `exif:` and `tiff:`
+properties, which the toolkit deletes once it has copied them into EXIF. An
+EXIF that cannot be read, or grown as far as an edit needs, refuses the edit,
+unless all the edit writes there is Windows' own title and comment: that EXIF
+is then left as it is, and the packet holds them.
 
 EXIF is edited without moving a byte it holds: a changed value that fits is
 written where it lies, and anything else is appended to the block and

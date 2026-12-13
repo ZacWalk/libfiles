@@ -12,9 +12,11 @@
 #include "interruptions.h"
 #include "legacy.h"
 #include "libfiles/encode.h"
+#include "libfiles/exif.h"
 #include "libfiles/iptc.h"
 #include "libfiles/write.h"
 #include "round_trip.h"
+#include "text_internal.h"
 
 #include <algorithm>
 #include <cstring>
@@ -122,16 +124,22 @@ namespace
 		j.u8(0xFF).u8(marker).be16(static_cast<unsigned>(payload.size() + 2)).raw(payload);
 	}
 
-	bytes make_jpeg(const bool with_exif)
+	// A JPEG of 20 by 30 pixels, with the TIFF stream given as its EXIF, if any.
+	bytes jpeg_with(const std::optional<bytes>& tiff)
 	{
 		builder j;
 		j.u8(0xFF).u8(0xD8);
 		jpeg_segment(j, 0xE0, builder().raw(std::string_view("JFIF\0", 5)).zeros(9).b);
-		if (with_exif) jpeg_segment(j, 0xE1, builder().raw(std::string_view("Exif\0\0", 6)).raw(make_tiff_stream()).b);
+		if (tiff) jpeg_segment(j, 0xE1, builder().raw(std::string_view("Exif\0\0", 6)).raw(*tiff).b);
 		jpeg_segment(j, 0xC0, builder().u8(8).be16(20).be16(30).u8(1).u8(1).u8(0x11).u8(0).b);
 		jpeg_segment(j, 0xDA, builder().u8(1).zeros(5).b);
 		j.zeros(16).u8(0xFF).u8(0xD9);
 		return j.b;
+	}
+
+	bytes make_jpeg(const bool with_exif)
+	{
+		return jpeg_with(with_exif ? std::optional(make_tiff_stream()) : std::nullopt);
 	}
 
 	libfiles::scan_result scan_bytes(const bytes& file)
@@ -401,6 +409,87 @@ TEST("a jpeg update reconciles EXIF and IPTC and adds what it lacks")
 		CHECK(scanned.orientation == (with_exif ? 6 : 1));
 		CHECK(std::memcmp(result.data() + result.size() - 18, original.data() + original.size() - 18, 18) == 0);
 	}
+}
+
+TEST("a photo's title, description and comment go to Windows' tags, and to the UserComment a block holds")
+{
+	const auto xp = [](const std::string_view text)
+	{
+		auto value = libfiles::detail::utf16le(text);
+		value.push_back(0);
+		value.push_back(0);
+		return value;
+	};
+
+	libfiles::xmp::meta meta;
+	libfiles::metadata_update u{&meta};
+	u.legacy.title = "Interstellar";
+	u.legacy.comment = "Seen in 2022 by Zoë";
+	const auto titled = update(make_jpeg(true), u);
+	auto exif = scan_bytes(titled).metadata.exif;
+	CHECK(tiff_value(exif, 0x9C9B) == xp("Interstellar"));
+	CHECK(tiff_value(exif, 0x9C9C) == xp("Seen in 2022 by Zoë"));
+	CHECK_STR(libfiles::read_exif(exif).comment, "Seen in 2022 by Zoë");
+	// A block without a UserComment gains none.
+	CHECK(!tiff_value(exif, 0x9286, 0x8769));
+
+	// The description is Windows' subject, which Explorer shows before ImageDescription.
+	libfiles::metadata_update d{&meta};
+	d.legacy.description = "Une affiche du film";
+	exif = scan_bytes(update(titled, d)).metadata.exif;
+	CHECK(tiff_value(exif, 0x9C9F) == xp("Une affiche du film"));
+	CHECK_STR(libfiles::read_exif(exif).windows_subject, "Une affiche du film");
+	CHECK_STR(c_string(tiff_value(exif, 0x010E)), "Une affiche du film");
+	d.legacy.description = std::string();
+	exif = scan_bytes(update(titled, d)).metadata.exif;
+	CHECK(!tiff_value(exif, 0x9C9F));
+	CHECK(!tiff_value(exif, 0x010E));
+
+	// A camera's UserComment, which a reader takes before XPComment, takes the comment too.
+	const auto camera = jpeg_with(edited(make_tiff_stream(), [](tiff_editor& t)
+	{
+		t.set(directory::exif, 0x9286, tiff_editor::type_undefined, 14,
+		      to_bytes(std::string_view("ASCII\0\0\0camera", 14)));
+	}));
+	libfiles::metadata_update c{&meta};
+	c.legacy.comment = "Seen in 2022 by Zoë";
+	exif = scan_bytes(update(camera, c)).metadata.exif;
+	CHECK_STR(libfiles::read_exif(exif).comment, "Seen in 2022 by Zoë");
+	CHECK(tiff_value(exif, 0x9C9C) == xp("Seen in 2022 by Zoë"));
+
+	// An empty text takes each out, and nothing else in the block changes.
+	libfiles::metadata_update cleared{&meta};
+	cleared.legacy.title = std::string();
+	cleared.legacy.comment = std::string();
+	exif = scan_bytes(update(update(camera, u), cleared)).metadata.exif;
+	CHECK(!tiff_value(exif, 0x9C9B));
+	CHECK(!tiff_value(exif, 0x9C9C));
+	CHECK(!tiff_value(exif, 0x9286, 0x8769));
+	CHECK(libfiles::read_exif(exif).title.empty() && libfiles::read_exif(exif).comment.empty());
+	CHECK_STR(c_string(tiff_value(exif, 0x010E)), "a description of 23 ch");
+	CHECK_STR(c_string(tiff_value(exif, 0x9003, 0x8769)), "2001:02:03 04:05:06");
+}
+
+TEST("a title or comment alone leaves an EXIF that cannot be edited as it is, for the packet to hold")
+{
+	const bytes unreadable{'N', 'O', 'T', ' ', 'T', 'I', 'F', 'F'};
+	const auto file = jpeg_with(unreadable);
+	libfiles::xmp::meta meta;
+
+	libfiles::metadata_update u{&meta};
+	u.legacy.title = "Interstellar";
+	u.legacy.comment = "Seen in 2022";
+	libfiles::write_plan titled;
+	const auto written = update(file, u, &titled);
+	CHECK(titled.ok());
+	CHECK(!std::ranges::search(written, unreadable).empty());
+
+	// A field EXIF itself keeps still refuses an EXIF it cannot be written to.
+	libfiles::metadata_update d{&meta};
+	d.legacy.description = "A poster of the film";
+	libfiles::write_plan described;
+	update(file, d, &described);
+	CHECK(!described.ok());
 }
 
 TEST("an empty GPS text takes the coordinate out of EXIF")
@@ -868,10 +957,11 @@ TEST("an interrupted psd packet patch reads whole")
 
 TEST("every photo format reads back the edits it keeps outside its packet")
 {
-	// EXIF and IPTC between them keep every property of a photo; the title and the place IPTC alone.
+	// EXIF and IPTC between them keep every property of a photo: its title in both, its comment in Windows'
+	// XPComment, its place in IPTC alone.
 	const std::set<std::string_view> exif_and_iptc = {
-		"city",     "copyright",   "country", "creators", "credit", "description", "digitized", "keywords",
-		"location", "orientation", "rating",  "source",   "state",  "taken",       "title",     "year",
+		"city",     "comment",     "copyright", "country", "creators", "credit", "description", "digitized", "keywords",
+		"location", "orientation", "rating",    "source",  "state",    "taken",  "title",       "year",
 	};
 
 	check_round_trip("jpeg", make_jpeg(false), exif_and_iptc);

@@ -99,7 +99,7 @@ Build and test as [README.md](README.md#building-and-testing) shows. Run one
 test with `build\x64-windows\debug\libfiles_tests.exe "<part of the name>"`;
 read the test count, not just the exit code. Done means both configurations pass
 on Windows with no warning at MSVC's `/W4`, and GCC builds both warning-free (on
-Linux or WSL, `.\dd.ps1 test` uses GCC), since some GCC warnings,
+Linux or WSL, `./dd test` uses GCC), since some GCC warnings,
 `-Wstringop-overflow` among them, appear only when it optimizes. On GCC 15 and
 later the test target alone turns off `-Warray-bounds`, `-Wstringop-overflow`
 and `-Wrestrict`, false positives in the libstdc++ code the tests inline; the
@@ -112,7 +112,7 @@ performance checks), and fix what it finds in libfiles' own code.
 | The HEIF or JPEG XL scanner | Compare it with the pinned libheif and libjxl over real files, whole, cut short and corrupted: it reproduces what they report, down to the damaged files they refuse, and the suite's files are built to agree with them |
 | A container scanner or a codec header reader | Compare it with FFmpeg over real files, and run Diffractor's *Should read media with libfiles*, which compares the two over Diffractor's fixtures |
 | EXIF reading | Run Diffractor's *Should read EXIF as Diffractor's parser did*: a record of its fixtures' blocks read whole, cut short and corrupted byte by byte, far more than this suite holds. A difference it catches is a fault, or deliberate and listed in docs/design.md and the test's comment |
-| Native document decoding | Run ImageWalker's `.\dd.ps1 test --label imagewalker-imaging`, which holds the native readers to its record and checks native storage, metadata, fallbacks, cancellation and allocation limits. Do not replace it with BGRA-only checks; keep the borrowed-input path free of unnecessary copies |
+| Native document decoding | Run ImageWalker's `.\dd.ps1 test -L imagewalker-imaging`, which holds the native readers to its record and checks native storage, metadata, fallbacks, cancellation and allocation limits. Do not replace it with BGRA-only checks; keep the borrowed-input path free of unnecessary copies |
 
 Diffractor, ImageWalker, fast-draw and zpilot build a sibling `../libfiles`
 checkout in place of their pin when there is one, so their tests exercise your
@@ -129,6 +129,6 @@ libfiles' own (see the README's [Licence](README.md#licence)).
 `.\dd.ps1 fmt` applies `.clang-format` - tabs, Allman braces, 120 columns - to
 `include`, `src` and `tests`, and needs clang-format on the PATH: Visual Studio
 installs one in `VC\Tools\Llvm\x64\bin`, but dd looks only on the PATH.
-`.clang-format-ignore` keeps it off the vendored dd, the codec headers in
+`.clang-format-ignore` keeps it off the codec headers in
 `cmake/` and the code ported from libexif and libiptcdata; fence a hand-laid
 table with `// clang-format off` and `on`.

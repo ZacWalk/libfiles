@@ -54,6 +54,10 @@ namespace libfiles
 		// XPTitle and XPKeywords.
 		std::string title;
 		std::string keywords;
+		// Windows' own XPComment and XPSubject, apart from the UserComment and ImageDescription above that they stand
+		// in for: Explorer shows them before either.
+		std::string windows_comment;
+		std::string windows_subject;
 
 		// FNumber, else ApertureValue or MaxApertureValue, converted from APEX.
 		float f_number = 0.0f;

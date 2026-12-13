@@ -349,13 +349,13 @@ TEST("png, gif and webp read back the edits they keep outside the packet")
 	check_round_trip("gif", make_gif(), {});
 	check_round_trip("webp", make_simple_webp(false), {});
 
-	// A WebP that already holds EXIF keeps what EXIF does: all but the title and the place, which are IPTC's.
+	// A WebP that already holds EXIF keeps what EXIF does: all but the place, which is IPTC's.
 	builder extended;
 	riff_chunk(extended, "VP8X", vp8x(0x08, 300, 200));
 	riff_chunk(extended, "VP8 ", vp8_frame(300, 200));
 	riff_chunk(extended, "EXIF",
 	           builder().raw("II").le16(42).le32(8).le16(1).le16(0x0112).le16(3).le32(1).le16(1).le16(0).le32(0).b);
 	check_round_trip("webp with exif", finish_riff(extended),
-	                 {"copyright", "creators", "description", "digitized", "keywords", "location", "orientation",
-	                  "rating", "taken", "year"});
+	                 {"comment", "copyright", "creators", "description", "digitized", "keywords", "location",
+	                  "orientation", "rating", "taken", "title", "year"});
 }

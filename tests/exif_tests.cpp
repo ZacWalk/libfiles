@@ -406,12 +406,20 @@ TEST("exif takes a tag's fallbacks only when the tag itself is missing")
 	CHECK_STR(m.artist, "xp author");
 	CHECK_STR(m.description, "xp subject");
 	CHECK_STR(m.comment, "xp comment");
+	CHECK_STR(m.windows_subject, "xp subject");
+	CHECK_STR(m.windows_comment, "xp comment");
 
-	// With the tags themselves, the fallbacks are not taken.
+	// With the tags themselves, the fallbacks are not taken, and Windows' own, which Explorer shows first, are kept
+	// apart.
+	bytes user_comment = {'U', 'N', 'I', 'C', 'O', 'D', 'E', 0};
+	const auto user_text = utf16(u"user comment", true);
+	user_comment.insert(user_comment.end(), user_text.begin(), user_text.end());
+
 	const directory both = {
 		t.ascii_field(0x010e, "description"),
 		t.ascii_field(0x013b, "artist"),
 		tiff::pointer(0x8769, 1),
+		tiff::bytes_field(0x9c9c, type_undefined, utf16(u"xp comment\0", true)),
 		tiff::bytes_field(0x9c9d, type_undefined, utf16(u"xp author\0", true)),
 		tiff::bytes_field(0x9c9f, type_undefined, utf16(u"xp subject\0", true)),
 	};
@@ -427,6 +435,12 @@ TEST("exif takes a tag's fallbacks only when the tag itself is missing")
 	CHECK(near(n.exposure_time, 1.0 / 60));
 	CHECK_STR(n.artist, "artist");
 	CHECK_STR(n.description, "description");
+	CHECK_STR(n.windows_subject, "xp subject");
+
+	const directory commented = {tiff::bytes_field(0x9286, type_undefined, user_comment)};
+	const auto c = libfiles::read_exif(t.build({both, commented}));
+	CHECK_STR(c.comment, "user comment");
+	CHECK_STR(c.windows_comment, "xp comment");
 }
 
 TEST("exif reads windows' rating, as stars or as a percentage")

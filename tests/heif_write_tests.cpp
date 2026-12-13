@@ -347,8 +347,8 @@ TEST("a heif reads back the edits it keeps outside the packet, and keeps its ori
 	s.references.push_back({"cdsc", 2, {1}});
 	const auto with_exif = make_heif(s);
 	check_round_trip("heif with exif", with_exif,
-	                 {"copyright", "creators", "description", "digitized", "keywords", "location", "orientation",
-	                  "rating", "taken", "year"});
+	                 {"comment", "copyright", "creators", "description", "digitized", "keywords", "location",
+	                  "orientation", "rating", "taken", "title", "year"});
 
 	libfiles::metadata_update turned;
 	turned.legacy.orientation = 6;

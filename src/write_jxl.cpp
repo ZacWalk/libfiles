@@ -62,9 +62,10 @@ namespace libfiles::detail
 			else plan.replacements.emplace_back(box.offset, box.size, replaced);
 		}
 
-		// The block with the edit's EXIF fields written, as every photo's EXIF takes them. A block that
-		// cannot be read is left as it is.
-		bytes edit_block(const std::span<const std::uint8_t> block, const legacy_edits& edits)
+		// The block with the edit's EXIF fields written, as every photo's EXIF takes them, and plain's without Windows'
+		// own tags beside them. A block that cannot be read is left as it is.
+		bytes edit_block(const std::span<const std::uint8_t> block, const legacy_edits& edits,
+		                 const legacy_edits& plain = {})
 		{
 			reader block_reader(block);
 			tiff_editor editor;
@@ -72,6 +73,8 @@ namespace libfiles::detail
 
 			photo_legacy legacy{&editor};
 			apply_photo_legacy(edits, {}, false, legacy);
+			legacy.windows_tags = false;
+			apply_photo_legacy(plain, {}, false, legacy);
 			return apply_changes(block, editor.changes(block.size()));
 		}
 
@@ -100,23 +103,27 @@ namespace libfiles::detail
 		};
 
 		// As edit_block, but the block keeps its size: the fields that fit where they lie are written, and
-		// one that would grow the block is left as it is, for the packet to hold. Should the fields that fit
-		// alone not fit together, none is written.
+		// one that would grow the block is left as it is, for the packet to hold - or, where Windows' own tag
+		// beside it is what would grow it, written without that tag. Should the fields that fit alone not fit
+		// together, none is written.
 		bytes edit_block_in_place(const std::span<const std::uint8_t> block, const legacy_edits& edits)
 		{
 			auto all = edit_block(block, edits);
 			if (all.size() == block.size()) return all;
 
 			legacy_edits fitting;
+			legacy_edits plain;
 
 			for (const auto copy : exif_fields)
 			{
 				legacy_edits one;
 				copy(one, edits);
-				if (touches_exif(one) && edit_block(block, one).size() == block.size()) copy(fitting, edits);
+				if (!touches_exif(one)) continue;
+				if (edit_block(block, one).size() == block.size()) copy(fitting, edits);
+				else if (edit_block(block, {}, one).size() == block.size()) copy(plain, edits);
 			}
 
-			auto some = edit_block(block, fitting);
+			auto some = edit_block(block, fitting, plain);
 			return some.size() == block.size() ? some : bytes(block.begin(), block.end());
 		}
 
@@ -171,8 +178,12 @@ namespace libfiles::detail
 
 		void plan_exif(reader& r, const jxl_layout& layout, const legacy_edits& edits, write_plan& plan)
 		{
+			// Windows' own title and comment alone leave an EXIF that cannot be read as it is, for the packet to hold.
 			if (layout.exif_unread)
+			{
+				if (!needs_exif(edits)) return;
 				throw format_error("the JPEG XL's EXIF is compressed, and its Brotli stream could not be read");
+			}
 
 			// A JPEG XL without EXIF does not gain one, as a WebP does not.
 			if (!layout.exif_box) return;

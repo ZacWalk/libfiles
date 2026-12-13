@@ -270,31 +270,45 @@ namespace libfiles::detail
 
 		if (touches_exif(update.legacy))
 		{
+			// Windows' own title and comment are written where they can be. An EXIF that cannot take them is left as it
+			// is, as it was before they were written, and they go to the packet alone.
+			const auto required = needs_exif(update.legacy);
+
 			if (exif)
 			{
 				const auto base = exif->payload() + exif_signature.size();
 				const auto block = r.read(base, static_cast<std::size_t>(exif->payload_size() - exif_signature.size()));
 				reader block_reader(block);
 				tiff_editor editor;
-				if (!editor.open(block_reader)) throw format_error("the JPEG's EXIF block cannot be read");
 
-				photo_legacy legacy{&editor};
-				apply_photo_legacy(update.legacy, {}, false, legacy);
-
-				std::uint64_t grown = 0;
-
-				for (auto& c : editor.changes(block.size()))
+				if (editor.open(block_reader))
 				{
-					grown += c.data.size() - c.length;
-					c.offset += base;
-					plan.replacements.push_back(std::move(c));
-				}
+					photo_legacy legacy{&editor};
+					apply_photo_legacy(update.legacy, {}, false, legacy);
 
-				if (grown != 0)
-				{
+					auto changes = editor.changes(block.size());
+					std::uint64_t grown = 0;
+					for (const auto& c : changes) grown += c.data.size() - c.length;
 					const auto length = exif->length + grown;
-					if (length > 0xFFFF) throw format_error("the EXIF block would not fit its JPEG segment");
-					plan.replacements.push_back({exif->start + 2, 2, be16(length)});
+
+					if (grown == 0 || length <= 0xFFFF)
+					{
+						for (auto& c : changes)
+						{
+							c.offset += base;
+							plan.replacements.push_back(std::move(c));
+						}
+
+						if (grown != 0) plan.replacements.push_back({exif->start + 2, 2, be16(length)});
+					}
+					else if (required)
+					{
+						throw format_error("the EXIF block would not fit its JPEG segment");
+					}
+				}
+				else if (required)
+				{
+					throw format_error("the JPEG's EXIF block cannot be read");
 				}
 			}
 			else
@@ -308,9 +322,9 @@ namespace libfiles::detail
 				apply_photo_legacy(update.legacy, {}, false, legacy);
 
 				const auto block = apply_changes(empty, editor.changes(empty.size()));
-				if (block.size() + exif_signature.size() > max_segment_payload)
-					throw format_error("the EXIF block is too large for a JPEG segment");
-				new_exif = make_segment(0xE1, exif_signature, block);
+				if (block.size() + exif_signature.size() <= max_segment_payload)
+					new_exif = make_segment(0xE1, exif_signature, block);
+				else if (required) throw format_error("the EXIF block is too large for a JPEG segment");
 			}
 		}
 

@@ -1290,9 +1290,15 @@ namespace libfiles::detail
 
 		if (layout.exif && touches_exif(edits))
 		{
-			if (!layout.exif->data) throw format_error("the HEIF's EXIF is too large to edit");
-			if (auto edited = edit_exif(*layout.exif->data, edits))
+			// Windows' own title and comment alone leave an EXIF too large to edit as it is, for the packet to hold.
+			if (!layout.exif->data)
+			{
+				if (needs_exif(edits)) throw format_error("the HEIF's EXIF is too large to edit");
+			}
+			else if (auto edited = edit_exif(*layout.exif->data, edits))
+			{
 				changes.push_back({layout.exif->id, std::move(*edited)});
+			}
 		}
 
 		if ((!turned || turned->in_place) && (changes.empty() || patch_in_place(r, layout, changes, plan)))

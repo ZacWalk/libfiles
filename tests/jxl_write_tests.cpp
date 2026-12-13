@@ -410,8 +410,8 @@ TEST("a jpeg xl reads back the edits it keeps outside the packet, and keeps its 
 	const auto with_exif = container(
 		{iso_box("Exif", exif_contents(oriented_tiff(3))), iso_box("jxlc", codestream({.orientation = 3}))});
 	check_round_trip("jxl with exif", with_exif,
-	                 {"copyright", "creators", "description", "digitized", "keywords", "location", "orientation",
-	                  "rating", "taken", "year"});
+	                 {"comment", "copyright", "creators", "description", "digitized", "keywords", "location",
+	                  "orientation", "rating", "taken", "title", "year"});
 
 	libfiles::metadata_update turned;
 	turned.legacy.orientation = 6;
@@ -449,6 +449,17 @@ TEST("a jpeg xl made from a jpeg keeps the boxes it gives the jpeg back from at 
 	CHECK(same_moment(kept.created, 2021, 6, 15, 10, 20, 30));
 	CHECK_STR(kept.description, "Short");
 	CHECK(!kept.rating.has_value());
+
+	// A description that fits where the camera's lies is written there, though Windows' own subject beside it would
+	// grow the block, and so is left out.
+	libfiles::metadata_update shorter;
+	shorter.xmp = &meta;
+	shorter.legacy.description = "Tiny";
+	const auto described = update(file, shorter);
+	CHECK(described.plan.ok());
+	CHECK_EQ(described.file.size(), file.size());
+	CHECK_STR(exif_properties(described.file).description, "Tiny");
+	CHECK(libfiles::read_exif(scanned(described.file).metadata.exif).windows_subject.empty());
 
 	// A file without the box takes every field.
 	const auto plain = update(container({iso_box("Exif", exif_contents(exif)), iso_box("xml ", padded),

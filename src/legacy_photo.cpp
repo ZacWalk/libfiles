@@ -148,6 +148,11 @@ namespace libfiles::detail
 
 	bool touches_exif(const legacy_edits& e)
 	{
+		return e.title || e.comment || needs_exif(e);
+	}
+
+	bool needs_exif(const legacy_edits& e)
+	{
 		return e.description || e.copyright || e.creators || e.rating || e.rating_percent || e.keywords ||
 		       e.orientation || e.date_original || e.date_digitized || e.gps_latitude || e.gps_longitude;
 	}
@@ -277,6 +282,55 @@ namespace libfiles::detail
 			ascii(directory::ifd0, tag_copyright, e.copyright);
 			if (e.creators) ascii(directory::ifd0, tag_artist, join(*e.creators, "; "));
 
+			// Windows' own title, subject and comment, which Explorer shows before the packet's or EXIF's own: UTF-16LE
+			// text ending in a NUL, stored as bytes whatever the block's byte order. The subject is the description.
+			const auto xp = [x](const std::uint16_t tag, const std::optional<std::string>& value)
+			{
+				if (!value) return;
+				if (value->empty())
+				{
+					x->remove(directory::ifd0, tag);
+					return;
+				}
+
+				auto text = utf16le(*value);
+				text.push_back(0);
+				text.push_back(0);
+				const auto count = static_cast<std::uint32_t>(text.size());
+				x->set(directory::ifd0, tag, tiff_editor::type_byte, count, std::move(text));
+			};
+
+			if (out.windows_tags)
+			{
+				xp(tag_xp_title, e.title);
+				xp(tag_xp_subject, e.description);
+				xp(tag_xp_comment, e.comment);
+			}
+
+			// A UserComment the block holds is read before XPComment, so it takes the comment too, marked UNICODE in
+			// the block's own byte order as the reader decodes it. A block without one gains none.
+			if (e.comment && x->has(directory::exif, tag_user_comment))
+			{
+				if (e.comment->empty())
+				{
+					x->remove(directory::exif, tag_user_comment);
+				}
+				else
+				{
+					bytes text{'U', 'N', 'I', 'C', 'O', 'D', 'E', 0};
+					const auto units = utf16le(*e.comment);
+
+					for (std::size_t i = 0; i + 1 < units.size(); i += 2)
+					{
+						text.push_back(x->little_endian() ? units[i] : units[i + 1]);
+						text.push_back(x->little_endian() ? units[i + 1] : units[i]);
+					}
+
+					const auto count = static_cast<std::uint32_t>(text.size());
+					x->set(directory::exif, tag_user_comment, tiff_editor::type_undefined, count, std::move(text));
+				}
+			}
+
 			if (e.rating)
 				x->set_short(directory::ifd0, tag_rating, static_cast<std::uint16_t>(std::clamp(*e.rating, 0, 5)));
 
@@ -289,7 +343,7 @@ namespace libfiles::detail
 				x->set_short(directory::ifd0, tag_rating_percent,
 				             static_cast<std::uint16_t>(percent_from_stars(*e.rating)));
 
-			if (e.keywords)
+			if (e.keywords && out.windows_tags)
 			{
 				if (e.keywords->empty())
 				{

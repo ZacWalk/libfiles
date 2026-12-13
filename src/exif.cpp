@@ -622,7 +622,8 @@ namespace libfiles
 				case tag_image_description: _m.description = e.text(); break;
 				case tag_user_comment: _m.comment = e.text(); break;
 				case tag_xp_comment:
-					if (_m.comment.empty()) _m.comment = xp_text(e);
+					_m.windows_comment = xp_text(e);
+					if (_m.comment.empty()) _m.comment = _m.windows_comment;
 					break;
 				case tag_xp_title:
 					if (_m.title.empty()) _m.title = xp_text(e);
@@ -634,7 +635,8 @@ namespace libfiles
 					if (_m.keywords.empty()) _m.keywords = xp_text(e);
 					break;
 				case tag_xp_subject:
-					if (_m.description.empty()) _m.description = xp_text(e);
+					_m.windows_subject = xp_text(e);
+					if (_m.description.empty()) _m.description = _m.windows_subject;
 					break;
 				case tag_rating: _m.rating = static_cast<std::int16_t>(safe_rating(e.field_s16())); break;
 				case tag_rating_percent:
