@@ -1,93 +1,98 @@
 // This file is part of libfiles.
-// Copyright 2026 Zac Walker
+// Copyright 2026  Zac Walker
 // SPDX-License-Identifier: MPL-2.0
 
-// Purpose: Bounds, status and row delivery shared by native image readers.
+// Purpose: Bounds, status and row delivery shared by native image readers: each step returns DD_OK or the status the
+// reader stops with, and the reader returns it. The PNG scanner's document walk (scan_png.c) reports through these too.
 
-#pragma once
+#ifndef LF_DOCUMENT_INTERNAL_H
+#define LF_DOCUMENT_INTERNAL_H
 
+#include "draft_internal.h"
+#include "lf_base.h"
+#include "lf_file.h"
 #include "libfiles/document.h"
-#include "decode_internal.h"
+#include "result_internal.h"
 
-#include <limits>
-#include <stdexcept>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
-namespace libfiles::detail
+#ifdef __cplusplus
+extern "C"
 {
-	struct document_stop
-	{
-	};
+#endif
 
-	struct document_decode
-	{
-		reader& input;
-		document_sink& output;
-		const document_options& options;
-		document_result& result;
-		document_frame frame;
+/* A document's outcome as a draft: what the reader did, and the document's facts. */
+typedef struct lf_document_draft
+{
+	lf_document_info info;
+	dd_string error_text;
+	uint32_t warnings;
+	bool refused;
+	bool cancelled;
+	bool truncated;
+	bool resource_limit;
+} lf_document_draft;
 
-		[[noreturn]] void fail(std::string message)
-		{
-			result.error = std::move(message);
-			throw document_stop{};
-		}
+/* What a native reader is called with, and what it fills in. */
+typedef struct lf_document_decode
+{
+	lf_file* input;
+	const lf_document_sink* output;
+	const lf_document_options* options;
+	const dd_allocator* alloc; /* what libpng allocates through */
+	dd_arena* scratch;
+	lf_document_draft* result;
+	lf_document_frame frame;
+} lf_document_decode;
 
-		void check_cancel()
-		{
-			if (output.cancelled())
-			{
-				result.cancelled = true;
-				throw document_stop{};
-			}
-		}
+/* The status a reader stops with, with its text recorded in the draft. */
+dd_status lf_document_fail(lf_document_decode* d, dd_status status, const char* text);
 
-		void working_bytes(const std::uint64_t bytes)
-		{
-			if (bytes > options.maximum_working_bytes || bytes > std::numeric_limits<std::size_t>::max())
-			{
-				result.resource_limit = true;
-				fail("the image exceeds the decoder's working-memory limit");
-			}
-		}
+/* DD_CANCELLED, recorded as cancelled, when the sink asks to stop; DD_OK otherwise. */
+dd_status lf_document_check_cancel(lf_document_decode* d);
 
-		void begin(document_frame value)
-		{
-			check_cancel();
-			if (value.width == 0 || value.height == 0 ||
-			    value.width > static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()) ||
-			    value.height > static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()))
-				fail("invalid image dimensions");
-			frame = value;
-			if (!output.begin_frame(frame))
-			{
-				result.refused = true;
-				throw document_stop{};
-			}
-		}
+/* DD_LIMIT, recorded as such, when bytes is more than the working memory budget. */
+dd_status lf_document_working_bytes(lf_document_decode* d, uint64_t bytes);
 
-		void row(const std::uint32_t y, const std::span<const std::uint8_t> bytes)
-		{
-			check_cancel();
-			if (y >= frame.height || bytes.size() < document_row_bytes(frame.width, frame.storage))
-				fail("a decoded row does not fit its image");
-			output.row(y, bytes);
-		}
+/* The status a refused scratch allocation answers, recorded as a resource limit. */
+dd_status lf_document_out_of_memory(lf_document_decode* d);
 
-		void end()
-		{
-			output.end_frame(frame);
-			++result.info.frames;
-		}
-	};
+/* Begins a frame: checks for cancellation and dimensions, and asks the sink. DD_REFUSED when the sink refuses it. */
+dd_status lf_document_begin(lf_document_decode* d, const lf_document_frame* value);
 
-	document_storage storage_from_bits(std::uint32_t bits) noexcept;
-	void document_pcx(document_decode& decode);
-	void document_png(document_decode& decode);
-	void document_jpeg(document_decode& decode);
-	void document_bmp(document_decode& decode);
-	void document_gif(document_decode& decode);
-	void document_tiff(document_decode& decode);
-	void document_wpg(document_decode& decode);
-	void document_psd(document_decode& decode);
-	void native_lab_to_bgr(int lightness, int a, int b, std::uint8_t* output);
+/* One row: checks for cancellation and its size, and hands it to the sink. */
+dd_status lf_document_row(lf_document_decode* d, uint32_t y, dd_view_u8 bytes);
+
+/* Ends the frame, counting it. */
+dd_status lf_document_end(lf_document_decode* d);
+
+/* A warning, given to the sink and counted: what a reader skipped, and went on past. */
+void lf_document_warn(lf_document_decode* d, dd_string text);
+
+/* Reports progress through the sink, when it takes it. */
+void lf_document_progress(lf_document_decode* d, uint32_t current, uint32_t total);
+
+/* Each native reader. DD_OK when it read the document (frames delivered), otherwise the status it stopped with and its
+   text. A build without the format's codec has a reader that answers DD_UNSUPPORTED. */
+dd_status lf_document_pcx(lf_document_decode* d);
+dd_status lf_document_png(lf_document_decode* d);
+dd_status lf_document_jpeg(lf_document_decode* d);
+dd_status lf_document_bmp(lf_document_decode* d);
+dd_status lf_document_gif(lf_document_decode* d);
+dd_status lf_document_tiff(lf_document_decode* d);
+dd_status lf_document_wpg(lf_document_decode* d);
+dd_status lf_document_psd(lf_document_decode* d);
+
+/* The storage a bit count of an indexed or packed row stands for. */
+lf_document_storage lf_storage_from_bits(uint32_t bits);
+
+/* Converts one CIE L*a*b* colour to BGR, written to output's first three bytes. */
+void lf_native_lab_to_bgr(int32_t lightness, int32_t a, int32_t b, dd_slice_u8 output);
+
+#ifdef __cplusplus
 }
+#endif
+
+#endif

@@ -3,11 +3,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // Purpose: The DNG SDK's XMP backend, dng_xmp_sdk (the SDK's dng_xmp_sdk.h), over libfiles' XMP data model
-// rather than the XMP Toolkit. cmake/dng.cmake builds it into the SDK in place of the SDK's own
-// dng_xmp_sdk.cpp, whose behavior it keeps: the namespaces it registers, which faults it reports, swallows
-// or throws, the serialization each Serialize argument asks for, and the toolkit utilities that file
-// called - property iteration, PackageForJPEG, MergeFromJPEG and DuplicateSubtree. Moved from Diffractor
-// unchanged.
+// rather than the XMP Toolkit. libfiles builds it (cmake/pixels_sources.cmake) in place of the SDK's own
+// dng_xmp_sdk.cpp, which cmake/dng.cmake leaves out, and keeps that file's behavior: the namespaces it
+// registers, which faults it reports, swallows or throws, the serialization each Serialize argument asks
+// for, and the toolkit utilities it calls - property iteration, PackageForJPEG, MergeFromJPEG and
+// DuplicateSubtree.
 
 #include "dng_xmp_sdk.h"
 
@@ -25,7 +25,6 @@
 #include "dng_string_list.h"
 
 #include "libfiles/xmp.h"
-#include "xmp_internal.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -35,6 +34,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -97,9 +97,445 @@ const char* XMP_NS_HDR_META = "http://ns.adobe.com/hdr-metadata/1.0/";
 const char* XMP_NS_APPLE_HDRGM = "http://ns.apple.com/HDRGainMap/1.0/";
 const char* XMP_NS_APPLE_PIXELDATA = "http://ns.apple.com/pixeldatainfo/1.0/";
 
-namespace libxmp = libfiles::xmp;
-// The data model's calls as the toolkit makes them, throwing as it throws, which this backend reports as the SDK did.
-namespace toolkit = libfiles::xmp::detail::toolkit;
+// Adapts the public lf_xmp_* calls to the SDK's exception convention. Each call takes and clears the packet's failure
+// status before throwing, so a fault the backend handles does not refuse the packet's next serialization.
+namespace
+{
+	namespace libxmp
+	{
+		using option_bits = std::uint32_t;
+
+		inline constexpr option_bits value_is_uri = LF_XMP_VALUE_IS_URI;
+		inline constexpr option_bits value_is_struct = LF_XMP_VALUE_IS_STRUCT;
+		inline constexpr option_bits value_is_array = LF_XMP_VALUE_IS_ARRAY;
+		inline constexpr option_bits array_is_ordered = LF_XMP_ARRAY_IS_ORDERED;
+		inline constexpr option_bits array_form_mask = LF_XMP_ARRAY_FORM_MASK;
+		inline constexpr option_bits delete_existing = LF_XMP_DELETE_EXISTING;
+		inline constexpr option_bits schema_node = LF_XMP_SCHEMA_NODE;
+
+		inline bool is_simple(const option_bits o)
+		{
+			return lf_xmp_is_simple(o);
+		}
+
+		inline bool is_array(const option_bits o)
+		{
+			return lf_xmp_is_array(o);
+		}
+
+		inline bool is_struct(const option_bits o)
+		{
+			return lf_xmp_is_struct(o);
+		}
+
+		inline bool is_schema(const option_bits o)
+		{
+			return lf_xmp_is_schema(o);
+		}
+
+		// The standard namespaces this backend names, as xmp.h's LF_XMP_NS_* spell them.
+		namespace ns
+		{
+			inline constexpr std::string_view xml = "http://www.w3.org/XML/1998/namespace";
+			inline constexpr std::string_view xmp = "http://ns.adobe.com/xap/1.0/";
+			inline constexpr std::string_view xmp_note = "http://ns.adobe.com/xmp/note/";
+			inline constexpr std::string_view photoshop = "http://ns.adobe.com/photoshop/1.0/";
+			inline constexpr std::string_view camera_raw = "http://ns.adobe.com/camera-raw-settings/1.0/";
+		}
+
+		struct property_info
+		{
+			std::string schema; // The namespace URI of the top-level property.
+			std::string path;   // Empty for the schema node itself, otherwise "dc:subject[1]" and so on.
+			std::string value;  // Empty for arrays and structs.
+			option_bits options = 0;
+		};
+
+		struct serialize_options
+		{
+			bool omit_packet_wrapper = false; // No <?xpacket?> header, padding or trailer: a sidecar.
+			bool read_only_packet = false;    // end="r" and no padding.
+			bool use_compact_format = false;  // Simple unqualified properties become attributes.
+			bool exact_packet_length = false; // Pad the whole packet to exactly `padding` bytes.
+			bool omit_all_formatting = false; // No newlines or indentation.
+			std::uint32_t padding = 0;        // Bytes of padding, 0 for the 2048 default.
+			std::string_view newline = {};    // Defaults to LF.
+			std::string_view indent = {};     // Defaults to three spaces, or one for the compact form.
+			std::int32_t base_indent = 0;
+		};
+
+		namespace detail
+		{
+			// What a call the toolkit would have thrown from says.
+			class fault : public std::runtime_error
+			{
+			public:
+				explicit fault(const char* what) : std::runtime_error(what) {}
+			};
+
+			// Throws the failure a call left in the packet, and clears it, so the next call starts clean.
+			inline void take_failure(lf_xmp_meta* packet)
+			{
+				const dd_error failure = lf_xmp_meta_take_status(packet);
+				if (failure.status != DD_OK)
+				{
+					throw fault(failure.text);
+				}
+			}
+		}
+
+		inline dd_string to_lf(const std::string_view s)
+		{
+			return dd_string_make(reinterpret_cast<const std::uint8_t*>(s.data()), s.size());
+		}
+
+		inline std::string to_string(const dd_string s)
+		{
+			return s.len == 0 ? std::string() : std::string(reinterpret_cast<const char*>(s.p), s.len);
+		}
+
+		// The memory the backend's packets, and what it packs from them, are made in: the C++ runtime's, as the DNG
+		// SDK's own objects are - the SDK makes and keeps its XMP outside any call that carries a libfiles caller's
+		// allocator.
+		inline void* heap_take(void*, const size_t size)
+		{
+			return ::operator new(size, std::nothrow);
+		}
+
+		inline void heap_give_back(void*, void* const p, const size_t)
+		{
+			::operator delete(p);
+		}
+
+		inline const dd_allocator heap = {heap_take, heap_give_back, nullptr};
+
+		// Frees a block packed from the heap when it goes out of scope.
+		class block_guard
+		{
+		public:
+			explicit block_guard(const dd_block* block) : _block(block) {}
+			~block_guard() { dd_block_free(_block, &heap); }
+			block_guard(const block_guard&) = delete;
+			block_guard& operator=(const block_guard&) = delete;
+
+		private:
+			const dd_block* _block;
+		};
+
+		// A call's scratch, growing in the heap, freed when it goes out of scope.
+		class heap_scratch
+		{
+		public:
+			heap_scratch() { dd_arena_init_growable(&_arena, &heap, 0); }
+			~heap_scratch() { dd_arena_free(&_arena); }
+			heap_scratch(const heap_scratch&) = delete;
+			heap_scratch& operator=(const heap_scratch&) = delete;
+
+			dd_arena* get() { return &_arena; }
+
+		private:
+			dd_arena _arena{};
+		};
+
+		// The namespaces the SDK registers, in order. libfiles keeps a namespace table in each packet, where the toolkit
+		// keeps one for the process: the backend keeps the toolkit's table here - its registry packet, which
+		// answers the prefix and URI lookups - and registers it into each packet it makes, in the same order, so every
+		// packet gives each namespace the prefix the registry gave it. Written only by InitializeSDK, under the
+		// lifecycle mutex.
+		struct registered_namespace
+		{
+			std::string uri;
+			std::string prefix;
+		};
+
+		inline std::recursive_mutex& registry_mutex()
+		{
+			static std::recursive_mutex mutex;
+			return mutex;
+		}
+
+		inline std::vector<registered_namespace>& registered()
+		{
+			static std::vector<registered_namespace> list;
+			return list;
+		}
+
+		inline lf_xmp_meta*& registry_packet()
+		{
+			static lf_xmp_meta* packet = nullptr;
+			return packet;
+		}
+
+		inline void register_into(lf_xmp_meta* const packet)
+		{
+			const std::scoped_lock lock(registry_mutex());
+			for (const auto& n : registered())
+			{
+				(void)lf_xmp_register_namespace(packet, to_lf(n.uri), to_lf(n.prefix));
+			}
+		}
+
+		// A packet, whose nodes live in memory of its own, with the SDK's namespaces registered.
+		class meta
+		{
+		public:
+			meta()
+			{
+				if (lf_xmp_meta_create(&heap, &_meta) != DD_OK)
+				{
+					throw std::bad_alloc();
+				}
+				register_into(_meta);
+			}
+
+			meta(const meta& other) : meta() { copy_from(other); }
+
+			meta& operator=(const meta& other)
+			{
+				if (this != &other)
+				{
+					copy_from(other);
+				}
+				return *this;
+			}
+
+			~meta() { lf_xmp_meta_destroy(_meta, &heap); }
+
+			lf_xmp_meta* get() const { return _meta; }
+
+			bool empty() const { return lf_xmp_meta_empty(_meta); }
+
+			std::vector<property_info> properties() const
+			{
+				const lf_xmp_property_listing* listing = nullptr;
+				heap_scratch scratch;
+				dd_pack pack = dd_pack_alloc(&heap);
+				dd_error error{};
+				if (lf_xmp_list_properties(_meta, scratch.get(), &pack, &listing, &error) != DD_OK)
+				{
+					throw std::bad_alloc();
+				}
+				const block_guard guard(&listing->block);
+
+				const auto items = lf_xmp_property_listing_items(listing);
+				std::vector<property_info> out;
+				out.reserve(items.len);
+
+				for (size_t i = 0; i < items.len; ++i)
+				{
+					const lf_xmp_property_info& p = items.p[i];
+					out.push_back({to_string(dd_block_string(&listing->block, p.schema)),
+					               to_string(dd_block_string(&listing->block, p.path)),
+					               to_string(dd_block_string(&listing->block, p.value)), p.options});
+				}
+
+				return out;
+			}
+
+		private:
+			void copy_from(const meta& other)
+			{
+				if (lf_xmp_meta_copy(_meta, other._meta) != DD_OK)
+				{
+					throw std::bad_alloc();
+				}
+			}
+
+			lf_xmp_meta* _meta = nullptr;
+		};
+
+		// Registers a namespace in the backend's table, as the toolkit's registry takes one: the prefix the registry
+		// gives it.
+		inline std::string register_namespace(const std::string_view uri, const std::string_view suggested_prefix)
+		{
+			const std::scoped_lock lock(registry_mutex());
+			auto& packet = registry_packet();
+			if (packet == nullptr && lf_xmp_meta_create(&heap, &packet) != DD_OK)
+			{
+				throw std::bad_alloc();
+			}
+			const auto prefix = to_string(lf_xmp_register_namespace(packet, to_lf(uri), to_lf(suggested_prefix)));
+			registered().push_back({std::string(uri), std::string(suggested_prefix)});
+			return prefix;
+		}
+
+		inline bool namespace_prefix(const std::string_view uri, std::string* prefix)
+		{
+			const std::scoped_lock lock(registry_mutex());
+			auto& packet = registry_packet();
+			if (packet == nullptr && lf_xmp_meta_create(&heap, &packet) != DD_OK)
+			{
+				throw std::bad_alloc();
+			}
+			dd_string found{};
+			if (!lf_xmp_namespace_prefix(packet, to_lf(uri), &found))
+			{
+				return false;
+			}
+			*prefix = to_string(found);
+			return true;
+		}
+
+		inline bool namespace_uri(const std::string_view prefix, std::string* uri)
+		{
+			const std::scoped_lock lock(registry_mutex());
+			auto& packet = registry_packet();
+			if (packet == nullptr && lf_xmp_meta_create(&heap, &packet) != DD_OK)
+			{
+				throw std::bad_alloc();
+			}
+			dd_string found{};
+			if (!lf_xmp_namespace_uri(packet, to_lf(prefix), &found))
+			{
+				return false;
+			}
+			*uri = to_string(found);
+			return true;
+		}
+
+		// The data model's calls as the toolkit makes them: each throws where libfiles answers false with a status.
+		namespace toolkit
+		{
+			inline void parse(meta& m, const std::string_view text)
+			{
+				lf_xmp_meta_parse(m.get(), to_lf(text));
+				detail::take_failure(m.get());
+			}
+
+			inline bool get_property(const meta& m, const std::string_view schema, const std::string_view path,
+			                         std::string* value = nullptr, option_bits* options = nullptr)
+			{
+				dd_string text{};
+				lf_xmp_option bits = 0;
+				const auto found = lf_xmp_get_property(m.get(), to_lf(schema), to_lf(path), value ? &text : nullptr,
+				                                       options ? &bits : nullptr);
+				detail::take_failure(m.get());
+				if (found)
+				{
+					if (value)
+					{
+						*value = to_string(text);
+					}
+					if (options)
+					{
+						*options = bits;
+					}
+				}
+				return found;
+			}
+
+			inline bool exists(const meta& m, const std::string_view schema, const std::string_view path)
+			{
+				const auto found = lf_xmp_exists(m.get(), to_lf(schema), to_lf(path));
+				detail::take_failure(m.get());
+				return found;
+			}
+
+			inline std::int32_t count_array_items(const meta& m, const std::string_view schema,
+			                                      const std::string_view array)
+			{
+				const auto count = lf_xmp_count_array_items(m.get(), to_lf(schema), to_lf(array));
+				detail::take_failure(m.get());
+				return count;
+			}
+
+			inline bool get_localized_text(const meta& m, const std::string_view schema, const std::string_view array,
+			                               const std::string_view generic_lang, const std::string_view specific_lang,
+			                               std::string* actual_lang, std::string* value, option_bits* options = nullptr)
+			{
+				dd_string lang{};
+				dd_string text{};
+				lf_xmp_option bits = 0;
+				const auto found = lf_xmp_get_localized_text(m.get(), to_lf(schema), to_lf(array), to_lf(generic_lang),
+				                                             to_lf(specific_lang), actual_lang ? &lang : nullptr,
+				                                             value ? &text : nullptr, options ? &bits : nullptr);
+				detail::take_failure(m.get());
+				if (found)
+				{
+					if (actual_lang)
+					{
+						*actual_lang = to_string(lang);
+					}
+					if (value)
+					{
+						*value = to_string(text);
+					}
+					if (options)
+					{
+						*options = bits;
+					}
+				}
+				return found;
+			}
+
+			inline void set_property(meta& m, const std::string_view schema, const std::string_view path,
+			                         const std::string_view value, const option_bits options = 0)
+			{
+				lf_xmp_set_property(m.get(), to_lf(schema), to_lf(path), to_lf(value), options);
+				detail::take_failure(m.get());
+			}
+
+			inline void set_composite(meta& m, const std::string_view schema, const std::string_view path,
+			                          const option_bits options)
+			{
+				lf_xmp_set_composite(m.get(), to_lf(schema), to_lf(path), options);
+				detail::take_failure(m.get());
+			}
+
+			inline void set_localized_text(meta& m, const std::string_view schema, const std::string_view array,
+			                               const std::string_view generic_lang, const std::string_view specific_lang,
+			                               const std::string_view value)
+			{
+				lf_xmp_set_localized_text(m.get(), to_lf(schema), to_lf(array), to_lf(generic_lang),
+				                          to_lf(specific_lang), to_lf(value));
+				detail::take_failure(m.get());
+			}
+
+			inline void append_array_item(meta& m, const std::string_view schema, const std::string_view array,
+			                              const option_bits array_options, const std::string_view value,
+			                              const option_bits item_options = 0)
+			{
+				lf_xmp_append_array_item(m.get(), to_lf(schema), to_lf(array), array_options, to_lf(value),
+				                         item_options);
+				detail::take_failure(m.get());
+			}
+
+			inline void delete_property(meta& m, const std::string_view schema, const std::string_view path)
+			{
+				lf_xmp_delete_property(m.get(), to_lf(schema), to_lf(path));
+				detail::take_failure(m.get());
+			}
+
+			inline std::string serialize(const meta& m, const serialize_options& options)
+			{
+				lf_xmp_serialize_options o{};
+				o.omit_packet_wrapper = options.omit_packet_wrapper;
+				o.read_only_packet = options.read_only_packet;
+				o.use_compact_format = options.use_compact_format;
+				o.exact_packet_length = options.exact_packet_length;
+				o.omit_all_formatting = options.omit_all_formatting;
+				o.padding = options.padding;
+				o.newline = to_lf(options.newline);
+				o.indent = to_lf(options.indent);
+				o.base_indent = options.base_indent;
+
+				dd_error error{};
+				const lf_xmp_text* text = nullptr;
+				heap_scratch scratch;
+				dd_pack pack = dd_pack_alloc(&heap);
+				if (lf_xmp_serialize(m.get(), &o, scratch.get(), &pack, &text, &error) != DD_OK)
+				{
+					throw detail::fault(error.text);
+				}
+
+				const block_guard guard(&text->block);
+				return to_string(dd_block_string(&text->block, text->text));
+			}
+		}
+	}
+
+	namespace toolkit = libxmp::toolkit;
+}
 
 class dng_xmp_private
 {
@@ -157,7 +593,10 @@ namespace
 	{
 		if (message && strlen(message) <= 128)
 		{
-			if (silent) return;
+			if (silent)
+			{
+				return;
+			}
 
 			char buffer[256];
 			snprintf(buffer, sizeof(buffer), "Info: XMP %s threw '%s' exception", routine, message);
@@ -169,7 +608,7 @@ namespace
 		}
 	}
 
-	// Runs an XMP operation as the SDK's CATCH_XMP blocks did: a fault is reported and, when the caller
+	// Runs an XMP operation under the SDK's error convention: a fault is reported and, when the caller
 	// cannot go on, becomes dng_error_unknown. Running out of memory is always dng_error_memory.
 	template <typename F> void guard(const char* routine, const bool fatal, F&& operation, const bool silent = false)
 	{
@@ -185,25 +624,35 @@ namespace
 		catch (const libxmp::detail::fault& e)
 		{
 			report_error(routine, e.what(), silent);
-			if (fatal) ThrowProgramError();
+			if (fatal)
+			{
+				ThrowProgramError();
+			}
 		}
 		catch (...)
 		{
 			report(routine, "unknown");
-			if (fatal) ThrowProgramError();
+			if (fatal)
+			{
+				ThrowProgramError();
+			}
 		}
 	}
 
 	void require(const std::string_view value, const char* message)
 	{
-		if (value.empty()) throw libxmp::detail::fault(message);
+		if (value.empty())
+		{
+			throw libxmp::detail::fault(message);
+		}
 	}
 
 	// Raises what the toolkit's ExpandXPath raises for a path it cannot read. An empty tree finds nothing,
 	// so only the path itself can fault.
 	void check_path(const std::string_view schema, const std::string_view path)
 	{
-		static const libxmp::meta empty;
+		// A packet of the call's own: the query records its failure in the packet.
+		const libxmp::meta empty;
 		(void)toolkit::exists(empty, schema, path);
 	}
 
@@ -212,7 +661,10 @@ namespace
 		require(schema, "Empty schema namespace URI");
 		require(array, "Empty array name");
 		check_path(schema, array);
-		if (index < 0 && index != -1) throw libxmp::detail::fault("Array index out of bounds");
+		if (index < 0 && index != -1)
+		{
+			throw libxmp::detail::fault("Array index out of bounds");
+		}
 
 		std::string path(array);
 		path += index == -1 ? std::string("[last()]") : '[' + std::to_string(index) + ']';
@@ -227,7 +679,10 @@ namespace
 	{
 		check_path(schema, parent);
 		check_path(child_schema, child);
-		if (child.find_first_of("/[*") != std::string_view::npos) throw libxmp::detail::fault(not_simple);
+		if (child.find_first_of("/[*") != std::string_view::npos)
+		{
+			throw libxmp::detail::fault(not_simple);
+		}
 
 		std::string path(parent);
 		path += separator;
@@ -270,7 +725,10 @@ namespace
 	{
 		require(schema, "Empty schema namespace URI");
 		require(array, "Empty array name");
-		if (index <= 0 && index != -1) throw libxmp::detail::fault("Array index must be larger than zero");
+		if (index <= 0 && index != -1)
+		{
+			throw libxmp::detail::fault("Array index must be larger than zero");
+		}
 		return toolkit::get_property(m, schema, compose_array_item_path(schema, array, index), value, options);
 	}
 
@@ -279,8 +737,14 @@ namespace
 	void set_property(libxmp::meta& m, const std::string_view schema, const std::string_view path, const char* value,
 	                  const option_bits options = 0)
 	{
-		if (value) toolkit::set_property(m, schema, path, value, options);
-		else toolkit::set_composite(m, schema, path, options);
+		if (value)
+		{
+			toolkit::set_property(m, schema, path, value, options);
+		}
+		else
+		{
+			toolkit::set_composite(m, schema, path, options);
+		}
 	}
 
 	void set_qualifier(libxmp::meta& m, const std::string_view schema, const std::string_view property,
@@ -291,7 +755,10 @@ namespace
 		require(property, "Empty property name");
 		require(qualifier_schema, "Empty qualifier namespace URI");
 		require(qualifier_name, "Empty qualifier name");
-		if (!toolkit::exists(m, schema, property)) throw libxmp::detail::fault("Specified property does not exist");
+		if (!toolkit::exists(m, schema, property))
+		{
+			throw libxmp::detail::fault("Specified property does not exist");
+		}
 		set_property(m, schema, compose_qualifier_path(schema, property, qualifier_schema, qualifier_name), value);
 	}
 
@@ -312,11 +779,17 @@ namespace
 
 		if (toolkit::get_property(m, schema, array, nullptr, &existing))
 		{
-			if (!libxmp::is_array(existing)) throw libxmp::detail::fault("The named property is not an array");
+			if (!libxmp::is_array(existing))
+			{
+				throw libxmp::detail::fault("The named property is not an array");
+			}
 		}
 		else
 		{
-			if (array_options == 0) throw libxmp::detail::fault("Explicit arrayOptions required to create new array");
+			if (array_options == 0)
+			{
+				throw libxmp::detail::fault("Explicit arrayOptions required to create new array");
+			}
 			toolkit::set_composite(m, schema, array, array_options);
 		}
 
@@ -325,8 +798,8 @@ namespace
 		toolkit::set_composite(m, schema, item, item_options);
 	}
 
-	// The toolkit refused an outrageous padding before serializing a packet of its own length; libfiles
-	// leaves that check to its caller. Packets name libfiles in x:xmptk, as Diffractor's own writes do.
+	// Adobe's toolkit refuses an outrageous padding before serializing a packet of its own length; libfiles
+	// leaves that check to its caller. Packets name libfiles in x:xmptk.
 	std::string serialize(const libxmp::meta& m, const libxmp::serialize_options& options)
 	{
 		if (!options.exact_packet_length && !options.read_only_packet && !options.omit_packet_wrapper &&
@@ -354,7 +827,10 @@ namespace
 	// Whether path names a qualifier, field or item directly below the node at parent.
 	bool is_offspring(const std::string_view parent, const std::string_view path)
 	{
-		if (path.size() <= parent.size() || !path.starts_with(parent)) return false;
+		if (path.size() <= parent.size() || !path.starts_with(parent))
+		{
+			return false;
+		}
 		auto step = path.substr(parent.size());
 
 		if (step.starts_with('['))
@@ -363,9 +839,18 @@ namespace
 			       std::all_of(step.begin() + 1, step.end() - 1, [](const char c) { return c >= '0' && c <= '9'; });
 		}
 
-		if (step.starts_with("/?")) step.remove_prefix(2);
-		else if (step.starts_with('/')) step.remove_prefix(1);
-		else return false;
+		if (step.starts_with("/?"))
+		{
+			step.remove_prefix(2);
+		}
+		else if (step.starts_with('/'))
+		{
+			step.remove_prefix(1);
+		}
+		else
+		{
+			return false;
+		}
 
 		return !step.empty() && step.find_first_of("/[") == std::string_view::npos;
 	}
@@ -392,8 +877,14 @@ namespace
 				}
 				else
 				{
-					while (chain.size() > 1 && !is_offspring(_nodes[chain.back()].path, p.path)) chain.pop_back();
-					if (chain.empty()) continue;
+					while (chain.size() > 1 && !is_offspring(_nodes[chain.back()].path, p.path))
+					{
+						chain.pop_back();
+					}
+					if (chain.empty())
+					{
+						continue;
+					}
 
 					auto& parent = _nodes[chain.back()];
 					const auto step = std::string_view(p.path).substr(parent.path.size());
@@ -423,7 +914,7 @@ namespace
 
 				_index.emplace(key(p.schema, p.path), id);
 				_nodes.push_back(
-					{std::move(p.schema), std::move(p.path), std::move(name), std::move(p.value), p.options});
+					{std::move(p.schema), std::move(p.path), std::move(name), std::move(p.value), p.options, {}, {}});
 			}
 		}
 
@@ -470,11 +961,17 @@ namespace
 			for (const auto id : ids)
 			{
 				const auto& node = tree[id];
-				if (skip_empty && node.value.empty() && node.children.empty()) continue;
+				if (skip_empty && node.value.empty() && node.children.empty())
+				{
+					continue;
+				}
 
-				subtree copy{node.name, node.value, node.options};
+				subtree copy{node.name, node.value, node.options, {}, {}};
 				copy_offspring(tree, node, copy, skip_empty);
-				if (skip_empty && copy.value.empty() && copy.children.empty()) continue;
+				if (skip_empty && copy.value.empty() && copy.children.empty())
+				{
+					continue;
+				}
 
 				out.push_back(std::move(copy));
 			}
@@ -486,14 +983,14 @@ namespace
 
 	subtree copy_subtree(const tree_snapshot& tree, const tree_node& root, const bool skip_empty)
 	{
-		subtree copy{root.name, root.value, root.options};
+		subtree copy{root.name, root.value, root.options, {}, {}};
 		copy_offspring(tree, root, copy, skip_empty);
 		return copy;
 	}
 
 	// Writes a copied subtree at path. With replace, an existing node keeps its place and loses its value,
 	// qualifiers and children first. The bits that only describe a node - whether it has qualifiers, a
-	// language or a type - follow from the qualifiers written, as they did where it was copied from.
+	// language or a type - follow from the qualifiers written, as they do in the node it copies.
 	void write_subtree(libxmp::meta& m, const std::string_view schema, const std::string& path, const subtree& node,
 	                   const bool replace = false)
 	{
@@ -509,7 +1006,10 @@ namespace
 			                       (node.options & (libxmp::value_is_struct | libxmp::array_form_mask)) | reset);
 		}
 
-		for (const auto& qualifier : node.qualifiers) write_subtree(m, schema, path + "/?" + qualifier.name, qualifier);
+		for (const auto& qualifier : node.qualifiers)
+		{
+			write_subtree(m, schema, path + "/?" + qualifier.name, qualifier);
+		}
 
 		const auto array = libxmp::is_array(node.options);
 
@@ -552,7 +1052,10 @@ namespace
 
 		for (const auto& p : probe.properties())
 		{
-			if (!p.path.empty()) return p.schema != schema || p.path != name;
+			if (!p.path.empty())
+			{
+				return p.schema != schema || p.path != name;
+			}
 		}
 
 		return false;
@@ -563,12 +1066,18 @@ namespace
 	bool find_listed(const libxmp::meta& m, const std::string_view schema, const std::string_view path,
 	                 std::string& listed_schema, std::string& listed_path)
 	{
-		if (!toolkit::exists(m, schema, path)) return false;
+		if (!toolkit::exists(m, schema, path))
+		{
+			return false;
+		}
 
 		if (path.find_first_of("/[*") == std::string_view::npos)
 		{
 			std::string name;
-			if (!path.contains(':')) libxmp::namespace_prefix(schema, &name);
+			if (!path.contains(':'))
+			{
+				libxmp::namespace_prefix(schema, &name);
+			}
 			name += path;
 
 			if (!is_alias(schema, name))
@@ -593,14 +1102,23 @@ namespace
 		const auto root = path.substr(0, end);
 		std::string name;
 
-		if (!root.contains(':')) libxmp::namespace_prefix(schema, &name);
+		if (!root.contains(':'))
+		{
+			libxmp::namespace_prefix(schema, &name);
+		}
 		name += root;
 
 		while (end < path.size())
 		{
 			auto begin = end;
-			if (path[begin] == '/') ++begin;
-			if (begin < path.size() && path[begin] == '*') ++begin;
+			if (path[begin] == '/')
+			{
+				++begin;
+			}
+			if (begin < path.size() && path[begin] == '*')
+			{
+				++begin;
+			}
 			end = begin;
 
 			if (begin < path.size() && path[begin] == '[')
@@ -609,11 +1127,17 @@ namespace
 
 				if (end < path.size() && path[end] >= '0' && path[end] <= '9')
 				{
-					while (end < path.size() && path[end] >= '0' && path[end] <= '9') ++end;
+					while (end < path.size() && path[end] >= '0' && path[end] <= '9')
+					{
+						++end;
+					}
 				}
 				else
 				{
-					while (end < path.size() && path[end] != ']' && path[end] != '=') ++end;
+					while (end < path.size() && path[end] != ']' && path[end] != '=')
+					{
+						++end;
+					}
 
 					if (end < path.size() && path[end] == '=')
 					{
@@ -625,7 +1149,10 @@ namespace
 						{
 							if (path[end] == quote)
 							{
-								if (end + 1 >= path.size() || path[end + 1] != quote) break;
+								if (end + 1 >= path.size() || path[end + 1] != quote)
+								{
+									break;
+								}
 								++end;
 							}
 
@@ -638,14 +1165,20 @@ namespace
 
 				++end;
 				std::string step(path.substr(begin, end - begin));
-				if (step.size() > 1 && step[1] == '@') step[1] = '?';
+				if (step.size() > 1 && step[1] == '@')
+				{
+					step[1] = '?';
+				}
 				name += step;
 			}
 			else
 			{
 				end = std::min(path.find_first_of("/[*", begin), path.size());
 				std::string step(path.substr(begin, end - begin));
-				if (!step.empty() && step[0] == '@') step[0] = '?';
+				if (!step.empty() && step[0] == '@')
+				{
+					step[0] = '?';
+				}
 				name += '/';
 				name += step;
 			}
@@ -723,12 +1256,15 @@ namespace
 				_schema = schema;
 				_root_name = root_name(schema, root);
 
-				node first{0, _root_name};
+				node first{0, _root_name, {}, {}, stage::before_visit};
 
 				if (const auto* const found = listed(first))
 				{
 					first.options = found->options;
-					if (_just_children) add_offspring(first, *found);
+					if (_just_children)
+					{
+						add_offspring(first, *found);
+					}
 				}
 
 				_roots.push_back(std::move(first));
@@ -740,8 +1276,11 @@ namespace
 
 			if (const auto* const found = t.find(schema, {}))
 			{
-				node first{libxmp::schema_node, std::string(schema)};
-				for (const auto id : found->children) first.children.push_back({t[id].options, t[id].name});
+				node first{libxmp::schema_node, std::string(schema), {}, {}, stage::before_visit};
+				for (const auto id : found->children)
+				{
+					first.children.push_back({t[id].options, t[id].name, {}, {}, stage::before_visit});
+				}
 
 				if (!first.children.empty())
 				{
@@ -756,12 +1295,18 @@ namespace
 
 			for (const auto id : t.schemas())
 			{
-				node first{libxmp::schema_node, t[id].schema};
+				node first{libxmp::schema_node, t[id].schema, {}, {}, stage::before_visit};
 
 				if (!_just_children)
 				{
-					for (const auto child : t[id].children) first.children.push_back({t[child].options, t[child].name});
-					if (first.children.empty()) continue;
+					for (const auto child : t[id].children)
+					{
+						first.children.push_back({t[child].options, t[child].name, {}, {}, stage::before_visit});
+					}
+					if (first.children.empty())
+					{
+						continue;
+					}
 				}
 
 				_roots.push_back(std::move(first));
@@ -772,7 +1317,10 @@ namespace
 		_end = _roots.end();
 
 		// Just the children of a named schema or root, not the schema or root itself.
-		if (_just_children && _current != _end && !schema.empty()) _current->visit = stage::visit_self;
+		if (_just_children && _current != _end && !schema.empty())
+		{
+			_current->visit = stage::visit_self;
+		}
 	}
 
 	const tree_snapshot& path_iterator::tree()
@@ -781,7 +1329,10 @@ namespace
 		{
 			_tree = std::make_unique<tree_snapshot>(*_owner.meta);
 			_tree_generation = _owner.generation;
-			if (_rooted) _root_listed = find_listed(*_owner.meta, _schema, _root_name, _listed_schema, _listed_root);
+			if (_rooted)
+			{
+				_root_listed = find_listed(*_owner.meta, _schema, _root_name, _listed_schema, _listed_root);
+			}
 		}
 
 		return *_tree;
@@ -790,8 +1341,14 @@ namespace
 	const tree_node* path_iterator::listed(const node& n)
 	{
 		const auto& t = tree();
-		if (!_rooted) return t.find(_schema, n.path);
-		if (!_root_listed) return nullptr;
+		if (!_rooted)
+		{
+			return t.find(_schema, n.path);
+		}
+		if (!_root_listed)
+		{
+			return nullptr;
+		}
 		return t.find(_listed_schema, _listed_root + n.path.substr(_root_name.size()));
 	}
 
@@ -799,7 +1356,10 @@ namespace
 	{
 		const auto& t = *_tree;
 
-		for (const auto id : found.qualifiers) n.qualifiers.push_back({t[id].options, n.path + "/?" + t[id].name});
+		for (const auto id : found.qualifiers)
+		{
+			n.qualifiers.push_back({t[id].options, n.path + "/?" + t[id].name, {}, {}, stage::before_visit});
+		}
 
 		const auto* const separator = libxmp::is_struct(found.options) ? "/" : "";
 		const auto array = libxmp::is_array(found.options);
@@ -808,7 +1368,7 @@ namespace
 		for (const auto id : found.children)
 		{
 			auto path = array ? n.path + '[' + std::to_string(++index) + ']' : n.path + separator + t[id].name;
-			n.children.push_back({t[id].options, std::move(path)});
+			n.children.push_back({t[id].options, std::move(path), {}, {}, stage::before_visit});
 		}
 	}
 
@@ -819,7 +1379,10 @@ namespace
 		{
 			if (_current == _end)
 			{
-				if (_ancestors.empty()) break;
+				if (_ancestors.empty())
+				{
+					break;
+				}
 				std::tie(_current, _end) = _ancestors.back();
 				_ancestors.pop_back();
 				continue;
@@ -827,7 +1390,10 @@ namespace
 
 			if (_current->visit == stage::before_visit)
 			{
-				if (libxmp::is_schema(_current->options)) _schema = _current->path;
+				if (libxmp::is_schema(_current->options))
+				{
+					_schema = _current->path;
+				}
 				break;
 			}
 
@@ -868,7 +1434,10 @@ namespace
 
 	bool path_iterator::next_node()
 	{
-		if (_current->visit != stage::before_visit) advance();
+		if (_current->visit != stage::before_visit)
+		{
+			advance();
+		}
 
 		auto schema_node = false;
 
@@ -876,14 +1445,17 @@ namespace
 		{
 			schema_node = libxmp::is_schema(_current->options);
 
-			// A schema is visited even once its node is gone, as the toolkit's stand-in schema node was.
+			// A schema is visited even once its node is gone, as the toolkit's stand-in schema node is.
 			if (schema_node)
 			{
 				_schema = _current->path;
 				break;
 			}
 
-			if (toolkit::exists(*_owner.meta, _schema, _current->path)) break;
+			if (toolkit::exists(*_owner.meta, _schema, _current->path))
+			{
+				break;
+			}
 
 			_current->visit = stage::visit_children;
 			_current->children.clear();
@@ -891,11 +1463,17 @@ namespace
 			advance();
 		}
 
-		if (_current == _end) return false;
+		if (_current == _end)
+		{
+			return false;
+		}
 
 		if (!schema_node && !_just_children)
 		{
-			if (const auto* const found = listed(*_current)) add_offspring(*_current, *found);
+			if (const auto* const found = listed(*_current))
+			{
+				add_offspring(*_current, *found);
+			}
 		}
 
 		_current->visit = stage::visit_self;
@@ -904,11 +1482,20 @@ namespace
 
 	bool path_iterator::next(std::string& schema, std::string& path)
 	{
-		if (!_owner.meta || _current == _end || !next_node()) return false;
+		if (!_owner.meta || _current == _end || !next_node())
+		{
+			return false;
+		}
 
 		schema = _schema;
-		if (libxmp::is_schema(_current->options)) path.clear();
-		else path = _current->path;
+		if (libxmp::is_schema(_current->options))
+		{
+			path.clear();
+		}
+		else
+		{
+			path = _current->path;
+		}
 		return true;
 	}
 
@@ -923,8 +1510,14 @@ namespace
 
 		std::string source_listed_schema, source_listed_path;
 		std::string dest_listed_schema, dest_listed_path;
-		if (!find_probe(probe, m, source_listed_schema, source_listed_path)) return false;
-		if (!find_listed(probe, dest_schema, dest_root, dest_listed_schema, dest_listed_path)) return false;
+		if (!find_probe(probe, m, source_listed_schema, source_listed_path))
+		{
+			return false;
+		}
+		if (!find_listed(probe, dest_schema, dest_root, dest_listed_schema, dest_listed_path))
+		{
+			return false;
+		}
 
 		return dest_listed_schema == source_listed_schema && dest_listed_path.size() > source_listed_path.size() &&
 		       dest_listed_path.starts_with(source_listed_path) &&
@@ -940,15 +1533,27 @@ namespace
 	{
 		require(source_schema, "Empty source schema URI");
 		require(source_root, "Empty source root name");
-		if (dest_schema.empty()) dest_schema = source_schema;
-		if (dest_root.empty()) dest_root = source_root;
+		if (dest_schema.empty())
+		{
+			dest_schema = source_schema;
+		}
+		if (dest_root.empty())
+		{
+			dest_root = source_root;
+		}
 
 		const auto same = &source == &dest;
 		const auto full_source = source_schema == "*";
 		const auto full_dest = dest_schema == "*";
 
-		if (same && (full_source || full_dest)) throw libxmp::detail::fault("Can't duplicate tree onto itself");
-		if (full_source && full_dest) throw libxmp::detail::fault("Use Clone for full tree to full tree");
+		if (same && (full_source || full_dest))
+		{
+			throw libxmp::detail::fault("Can't duplicate tree onto itself");
+		}
+		if (full_source && full_dest)
+		{
+			throw libxmp::detail::fault("Use Clone for full tree to full tree");
+		}
 
 		if (full_source)
 		{
@@ -962,7 +1567,10 @@ namespace
 			find_listed(dest, dest_schema, dest_root, listed_schema, listed_path);
 			const tree_snapshot dest_tree(dest);
 			const auto* const found = dest_tree.find(listed_schema, listed_path);
-			if (found && !found->children.empty()) throw libxmp::detail::fault("Destination must be an empty struct");
+			if (found && !found->children.empty())
+			{
+				throw libxmp::detail::fault("Destination must be an empty struct");
+			}
 
 			const tree_snapshot tree(source);
 
@@ -982,18 +1590,28 @@ namespace
 			const tree_snapshot tree(source);
 			const auto* const found = exists ? tree.find(listed_schema, listed_path) : nullptr;
 			if (!found || !libxmp::is_struct(found->options))
+			{
 				throw libxmp::detail::fault("Source must be an existing struct");
-			if (!dest.empty()) throw libxmp::detail::fault("Destination tree must be empty");
+			}
+			if (!dest.empty())
+			{
+				throw libxmp::detail::fault("Destination tree must be empty");
+			}
 
 			for (const auto id : found->children)
 			{
 				const auto& field = tree[id];
 				const auto colon = field.name.find(':');
-				if (colon == std::string::npos) continue;
+				if (colon == std::string::npos)
+				{
+					continue;
+				}
 
 				std::string uri;
 				if (!libxmp::namespace_uri(field.name.substr(0, colon), &uri))
+				{
 					throw libxmp::detail::fault("Source field namespace is not global");
+				}
 				write_subtree(dest, uri, field.name, copy_subtree(tree, field, false));
 			}
 		}
@@ -1004,20 +1622,30 @@ namespace
 
 			std::string listed_schema, listed_path;
 			if (!find_listed(source, source_schema, source_root, listed_schema, listed_path))
+			{
 				throw libxmp::detail::fault("Can't find source subtree");
+			}
 			if (toolkit::exists(dest, dest_schema, dest_root))
+			{
 				throw libxmp::detail::fault("Destination subtree must not exist");
+			}
 
 			const tree_snapshot tree(source);
 			const auto* const found = tree.find(listed_schema, listed_path);
-			if (!found) throw libxmp::detail::fault("Can't find source subtree");
+			if (!found)
+			{
+				throw libxmp::detail::fault("Can't find source subtree");
+			}
 
 			const auto copy = copy_subtree(tree, *found, false);
 			const auto inside = same && lands_inside(source, source_schema, source_root, dest_schema, dest_root);
 
-			// Made as the toolkit made it - no value, no options - and left in place if it lands inside the source.
+			// Made as the toolkit makes it - no value, no options - and left in place if it lands inside the source.
 			toolkit::set_composite(dest, dest_schema, dest_root, 0);
-			if (inside) throw libxmp::detail::fault("Destination subtree is within the source subtree");
+			if (inside)
+			{
+				throw libxmp::detail::fault("Destination subtree is within the source subtree");
+			}
 
 			write_subtree(dest, dest_schema, std::string(dest_root), copy);
 		}
@@ -1027,7 +1655,10 @@ namespace
 	// the standard XMP's pointer to the extended XMP removed.
 	void merge_from_jpeg(libxmp::meta& full, const libxmp::meta& extended)
 	{
-		if (&full == &extended) throw libxmp::detail::fault("Full and extended XMP pointers match");
+		if (&full == &extended)
+		{
+			throw libxmp::detail::fault("Full and extended XMP pointers match");
+		}
 
 		const tree_snapshot tree(extended);
 
@@ -1040,13 +1671,19 @@ namespace
 				const auto& property = tree[id];
 				const auto value_is_empty = libxmp::is_simple(property.options) ? property.value.empty()
 				                                                                : property.children.empty();
-				if (value_is_empty) continue;
+				if (value_is_empty)
+				{
+					continue;
+				}
 
 				const auto copy = copy_subtree(tree, property, true);
 
 				if (!toolkit::exists(full, uri, property.name))
 				{
-					if (!copy.value.empty() || !copy.children.empty()) write_subtree(full, uri, property.name, copy);
+					if (!copy.value.empty() || !copy.children.empty())
+					{
+						write_subtree(full, uri, property.name, copy);
+					}
 				}
 				else if (!libxmp::is_simple(copy.options) && copy.children.empty())
 				{
@@ -1067,7 +1704,10 @@ namespace
 	{
 		const tree_snapshot tree(from);
 		const auto* const found = tree.find(schema, name);
-		if (!found) return false;
+		if (!found)
+		{
+			return false;
+		}
 
 		write_subtree(to, schema, std::string(name), copy_subtree(tree, *found, false));
 		toolkit::delete_property(from, schema, name);
@@ -1082,20 +1722,35 @@ namespace
 
 		if (libxmp::is_simple(node.options))
 		{
-			if (!in_array) size += name_size + 3;
+			if (!in_array)
+			{
+				size += name_size + 3;
+			}
 			size += node.value.size();
 		}
 		else if (libxmp::is_array(node.options))
 		{
-			if (!in_array) size += 2 * name_size + 5;
+			if (!in_array)
+			{
+				size += 2 * name_size + 5;
+			}
 			size += 9 + 10 + node.children.size() * (8 + 9);
-			for (const auto id : node.children) size += estimate_size(tree, tree[id], true);
+			for (const auto id : node.children)
+			{
+				size += estimate_size(tree, tree[id], true);
+			}
 		}
 		else
 		{
-			if (!in_array) size += 2 * name_size + 5;
+			if (!in_array)
+			{
+				size += 2 * name_size + 5;
+			}
 			size += 25;
-			for (const auto id : node.children) size += estimate_size(tree, tree[id], false);
+			for (const auto id : node.children)
+			{
+				size += estimate_size(tree, tree[id], false);
+			}
 		}
 
 		return size;
@@ -1153,7 +1808,9 @@ namespace
 				}
 
 				for (const auto id : camera_raw->children)
+				{
 					toolkit::delete_property(std_xmp, libxmp::ns::camera_raw, tree[id].name);
+				}
 				text = small(std_xmp, true);
 			}
 		}
@@ -1161,7 +1818,9 @@ namespace
 		if (text.size() > limit)
 		{
 			if (move_property(std_xmp, ext_xmp, libxmp::ns::photoshop, "photoshop:History"))
+			{
 				text = small(std_xmp, true);
+			}
 		}
 
 		if (text.size() > limit)
@@ -1178,7 +1837,10 @@ namespace
 				for (auto p = schema.children.size(); p > 0; --p)
 				{
 					const auto& property = tree[schema.children[p - 1]];
-					if (schema.schema == libxmp::ns::xmp_note && property.name == "xmpNote:HasExtendedXMP") continue;
+					if (schema.schema == libxmp::ns::xmp_note && property.name == "xmpNote:HasExtendedXMP")
+					{
+						continue;
+					}
 
 					const auto size = estimate_size(tree, property, false);
 					sizes.insert(sizes.upper_bound(size), {size, {schema.schema, property.name}});
@@ -1196,7 +1858,10 @@ namespace
 					move_property(std_xmp, ext_xmp, largest->second.first, largest->second.second);
 					sizes.erase(largest);
 
-					if (size > remaining) size = remaining;
+					if (size > remaining)
+					{
+						size = remaining;
+					}
 					remaining -= size;
 				}
 
@@ -1204,7 +1869,10 @@ namespace
 			}
 		}
 
-		if (text.size() > limit) throw libxmp::detail::fault("Can't reduce XMP enough for JPEG file");
+		if (text.size() > limit)
+		{
+			throw libxmp::detail::fault("Can't reduce XMP enough for JPEG file");
+		}
 
 		if (ext_xmp.empty())
 		{
@@ -1242,8 +1910,14 @@ namespace
 
 		for (const auto id : tree.schemas())
 		{
-			if (!schema.empty() && tree[id].schema != schema) continue;
-			for (const auto child : tree[id].children) toolkit::delete_property(m, tree[id].schema, tree[child].name);
+			if (!schema.empty() && tree[id].schema != schema)
+			{
+				continue;
+			}
+			for (const auto child : tree[id].children)
+			{
+				toolkit::delete_property(m, tree[id].schema, tree[child].name);
+			}
 		}
 	}
 }
@@ -1257,7 +1931,10 @@ dng_xmp_sdk::dng_xmp_sdk(const dng_xmp_sdk& sdk) : fPrivate(nullptr)
 	std::scoped_lock lock(s_lifecycle_mutex);
 
 	fPrivate = new dng_xmp_private(*sdk.fPrivate);
-	if (fPrivate->meta) s_meta_count++;
+	if (fPrivate->meta)
+	{
+		s_meta_count++;
+	}
 }
 
 dng_xmp_sdk::~dng_xmp_sdk()
@@ -1285,7 +1962,7 @@ void dng_xmp_sdk::InitializeSDK(dng_xmp_namespace* extraNamespaces, const char* 
 		guard("Initialization", true, [&]
 		{
 			// libfiles needs no start-up. These are the SDK's own namespaces, which neither libfiles nor the
-			// toolkit registers, with the prefixes the SDK writes them with. crx is no longer read, but is
+			// toolkit registers, with the prefixes the SDK writes them with. crx is not read, but is
 			// registered so that saving new settings can clean it up.
 			const dng_xmp_namespace namespaces[] = {
 				{XMP_NS_CRX, "crx"},
@@ -1308,7 +1985,10 @@ void dng_xmp_sdk::InitializeSDK(dng_xmp_namespace* extraNamespaces, const char* 
 				{XMP_NS_DC_TERMS, "dcterms"},
 			};
 
-			for (const auto& n : namespaces) libxmp::register_namespace(n.fullName, n.shortName);
+			for (const auto& n : namespaces)
+			{
+				libxmp::register_namespace(n.fullName, n.shortName);
+			}
 
 			for (; extraNamespaces && extraNamespaces->fullName; ++extraNamespaces)
 			{
@@ -1329,8 +2009,8 @@ void dng_xmp_sdk::TerminateSDK()
 	if (s_initialized)
 	{
 		// CR-4210035, kept from the SDK: this never throws, because it runs during shutdown from noexcept
-		// destructors, and it refuses while metadata is still alive. libfiles keeps its namespace table for
-		// the life of the process, so there is nothing else to tear down.
+		// destructors, and it refuses while metadata is still alive. The backend keeps its namespace table for
+		// the life of the process, as the toolkit's registry lived, so there is nothing else to tear down.
 		if (s_meta_count != 0)
 		{
 			DNG_ASSERT(s_meta_count == 0, "XMP termination with active metadata");
@@ -1377,16 +2057,19 @@ void dng_xmp_sdk::MakeMeta()
 
 void dng_xmp_sdk::NeedMeta()
 {
-	if (!HasMeta()) MakeMeta();
+	if (!HasMeta())
+	{
+		MakeMeta();
+	}
 }
 
-// A libfiles::xmp::meta, where the SDK's own backend handed out an SXMPMeta.
+// The packet's lf_xmp_meta, where the SDK's own backend handed out an SXMPMeta.
 void* dng_xmp_sdk::GetPrivateMeta()
 {
 	NeedMeta();
 
 	fPrivate->shared = true;
-	return fPrivate->meta.get();
+	return fPrivate->meta->get();
 }
 
 void dng_xmp_sdk::Parse(dng_host& host, const char* buffer, uint32 count)
@@ -1397,7 +2080,10 @@ void dng_xmp_sdk::Parse(dng_host& host, const char* buffer, uint32 count)
 	{
 		guard("ParseFromBuffer", true, [&]
 		{
-			if (!buffer && count) throw libxmp::detail::fault("Null parse buffer");
+			if (!buffer && count)
+			{
+				throw libxmp::detail::fault("Null parse buffer");
+			}
 
 			// The toolkit's kXMP_UseNullTermination.
 			const auto length = count == 0xFFFFFFFFu ? strnlen(buffer, count) : count;
@@ -1408,7 +2094,10 @@ void dng_xmp_sdk::Parse(dng_host& host, const char* buffer, uint32 count)
 	catch (dng_exception& except)
 	{
 		ClearMeta();
-		if (host.IsTransientError(except.ErrorCode())) throw;
+		if (host.IsTransientError(except.ErrorCode()))
+		{
+			throw;
+		}
 		ThrowBadFormat();
 	}
 }
@@ -1541,7 +2230,9 @@ bool dng_xmp_sdk::IsEmptyArray(const char* ns, const char* path)
 
 			if (!toolkit::get_property(meta, view_of(ns), view_of(path), &value, &options) ||
 			    !libxmp::is_array(options))
+			{
 				return;
+			}
 
 			// No first item, or a first item that is an empty string and no second.
 			if (!get_array_item(meta, view_of(ns), view_of(path), 1, &value, &options))
@@ -1635,7 +2326,10 @@ void dng_xmp_sdk::ValidateStringList(const char* ns, const char* path)
 			// Not an array that can be read: it is removed below.
 		}
 
-		if (bogus) Remove(ns, path);
+		if (bogus)
+		{
+			Remove(ns, path);
+		}
 	}
 }
 
@@ -1652,7 +2346,10 @@ bool dng_xmp_sdk::GetStringList(const char* ns, const char* path, dng_string_lis
 
 			for (int32 index = 1; get_array_item(*fPrivate->meta, view_of(ns), view_of(path), index, &value); ++index)
 			{
-				if ((list.Count() & 0x3FF) == 0) dng_abort_sniffer::SniffForAbort(sniffer);
+				if ((list.Count() & 0x3FF) == 0)
+				{
+					dng_abort_sniffer::SniffForAbort(sniffer);
+				}
 
 				dng_string s;
 				s.Set(value.c_str());
@@ -1697,14 +2394,20 @@ bool dng_xmp_sdk::GetAltLangDefault(const char* ns, const char* path, dng_string
 bool dng_xmp_sdk::GetLocalString(const char* ns, const char* path, dng_local_string& s) const
 {
 	dng_string defaultText;
-	if (!GetAltLangDefault(ns, path, defaultText, true)) return false;
+	if (!GetAltLangDefault(ns, path, defaultText, true))
+	{
+		return false;
+	}
 
 	s.SetDefaultText(defaultText);
 
 	guard("GetLocalString", false, [&]
 	{
 		const int32 count = CountArrayItems(ns, path);
-		if (count <= 1) return;
+		if (count <= 1)
+		{
+			return;
+		}
 
 		// The first item is the default. As in the SDK, the walk runs one past the last item.
 		for (int32 index = 1; index <= count; index++)
@@ -1714,11 +2417,17 @@ bool dng_xmp_sdk::GetLocalString(const char* ns, const char* path, dng_local_str
 
 			std::string lang;
 			const auto lang_path = compose_qualifier_path(view_of(ns), itemPath.Get(), libxmp::ns::xml, "lang");
-			if (!toolkit::get_property(*fPrivate->meta, view_of(ns), lang_path, &lang)) continue;
+			if (!toolkit::get_property(*fPrivate->meta, view_of(ns), lang_path, &lang))
+			{
+				continue;
+			}
 
 			dng_string language;
 			language.Set(lang.c_str());
-			if (language.IsEmpty() || language.Matches("x-default")) continue;
+			if (language.IsEmpty() || language.Matches("x-default"))
+			{
+				continue;
+			}
 
 			std::string text;
 
@@ -1876,7 +2585,10 @@ dng_memory_block* dng_xmp_sdk::Serialize(dng_memory_allocator& allocator, bool a
 	// The largest XMP packet that can be embedded in a JPEG by the normal methods.
 	constexpr uint32 kJPEG_XMP_Limit = 65504;
 
-	if (!HasMeta()) return nullptr;
+	if (!HasMeta())
+	{
+		return nullptr;
+	}
 
 	std::string s;
 	auto havePacket = false;
@@ -1929,7 +2641,10 @@ dng_memory_block* dng_xmp_sdk::Serialize(dng_memory_allocator& allocator, bool a
 		packetLen = static_cast<uint32>(s.size());
 	}
 
-	if (!packetLen) return nullptr;
+	if (!packetLen)
+	{
+		return nullptr;
+	}
 
 	AutoPtr<dng_memory_block> buffer(allocator.Allocate(packetLen));
 	memcpy(buffer->Buffer(), s.data(), packetLen);
@@ -1939,7 +2654,10 @@ dng_memory_block* dng_xmp_sdk::Serialize(dng_memory_allocator& allocator, bool a
 void dng_xmp_sdk::PackageForJPEG(dng_memory_allocator& allocator, AutoPtr<dng_memory_block>& stdBlock,
                                  AutoPtr<dng_memory_block>& extBlock, dng_string& extDigest) const
 {
-	if (!HasMeta()) return;
+	if (!HasMeta())
+	{
+		return;
+	}
 
 	std::string stdStr;
 	std::string extStr;
@@ -1958,7 +2676,10 @@ void dng_xmp_sdk::PackageForJPEG(dng_memory_allocator& allocator, AutoPtr<dng_me
 		extBlock.Reset(allocator.Allocate(static_cast<uint32>(extStr.size())));
 		memcpy(extBlock->Buffer(), extStr.data(), extStr.size());
 
-		if (digestStr.size() != 32) ThrowProgramError();
+		if (digestStr.size() != 32)
+		{
+			ThrowProgramError();
+		}
 		extDigest.Set(digestStr.c_str());
 	}
 }
@@ -1988,7 +2709,10 @@ void dng_xmp_sdk::ReplaceXMP(dng_xmp_sdk* xmp)
 bool dng_xmp_sdk::IteratePaths(IteratePathsCallback* callback, void* callbackData, const char* startingNS,
                                const char* startingPath, bool justChildren)
 {
-	if (!HasMeta()) return true;
+	if (!HasMeta())
+	{
+		return true;
+	}
 
 	auto stopped = false;
 

@@ -1,4 +1,5 @@
-# Native TIFF storage, with ImageWalker's codec set and the one shared zlib.
+# Native TIFF storage: libtiff with its built-in codecs and Deflate through the one shared zlib - without JPEG, WebP,
+# ZSTD, LZMA, JBIG, LERC or libdeflate.
 include_guard(GLOBAL)
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/dependencies.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/zlib.cmake")

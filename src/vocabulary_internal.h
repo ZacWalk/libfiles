@@ -2,64 +2,80 @@
 // Copyright 2026  Zac Walker
 // SPDX-License-Identifier: MPL-2.0
 
-// Purpose: The names each tag family files a property under, where libfiles both reads and writes it -
-// ID3v2 frames, RIFF INFO items, ASF fields and descriptors, and the Xtra box Windows keeps in an MP4 -
-// named once, so that the reader's table that maps a name onto a property and the writer that writes an
-// edit's field under it cannot drift apart. Names libfiles only reads stay in media_tags.cpp's tables.
+// Purpose: The names each tag family files a property under, where libfiles both reads and writes it - ID3v2 frames,
+// RIFF INFO items, ASF fields and descriptors, and the Xtra box Windows keeps in an MP4 - named once, so that the
+// reader's table that maps a name onto a property and the writer that writes an edit's field under it cannot drift
+// apart. Names libfiles only reads stay in media_tags.c's tables.
 
-#pragma once
+#ifndef LF_VOCABULARY_INTERNAL_H
+#define LF_VOCABULARY_INTERNAL_H
 
-#include <cstddef>
-#include <string_view>
-
-namespace libfiles::detail::vocabulary
+#ifdef __cplusplus
+extern "C"
 {
-	// An ID3v2 frame: ID3v2.2's three letters, and the four of ID3v2.3 and 2.4.
-	struct id3_frame_name
-	{
-		std::string_view v22;
-		std::string_view v23;
+#endif
 
-		constexpr std::string_view in(const int version) const noexcept { return version == 2 ? v22 : v23; }
-	};
+/* An ID3v2 frame's name: ID3v2.2's three letters, and the four of ID3v2.3 and 2.4. Pick one with the version. */
+static const char LF_ID3_TITLE_22[] = "TT2";
+static const char LF_ID3_TITLE_23[] = "TIT2";
+static const char LF_ID3_ARTIST_22[] = "TP1";
+static const char LF_ID3_ARTIST_23[] = "TPE1";
+static const char LF_ID3_ALBUM_22[] = "TAL";
+static const char LF_ID3_ALBUM_23[] = "TALB";
+static const char LF_ID3_ALBUM_ARTIST_22[] = "TP2";
+static const char LF_ID3_ALBUM_ARTIST_23[] = "TPE2";
+static const char LF_ID3_GENRE_22[] = "TCO";
+static const char LF_ID3_GENRE_23[] = "TCON";
+static const char LF_ID3_TRACK_22[] = "TRK";
+static const char LF_ID3_TRACK_23[] = "TRCK";
+static const char LF_ID3_DISC_22[] = "TPA";
+static const char LF_ID3_DISC_23[] = "TPOS";
+static const char LF_ID3_COPYRIGHT_22[] = "TCR";
+static const char LF_ID3_COPYRIGHT_23[] = "TCOP";
+static const char LF_ID3_COMMENT_22[] = "COM";
+static const char LF_ID3_COMMENT_23[] = "COMM";
+static const char LF_ID3_COPYRIGHT_URL_22[] = "WCP";
+static const char LF_ID3_COPYRIGHT_URL_23[] = "WCOP";
+static const char LF_ID3_RATING_22[] = "POP";
+static const char LF_ID3_RATING_23[] = "POPM";
+/* The year, day and month, and time ID3v2.3 keeps a date in; ID3v2.4's recording time replaces them. */
+static const char LF_ID3_YEAR_22[] = "TYE";
+static const char LF_ID3_YEAR_23[] = "TYER";
+static const char LF_ID3_DAY_MONTH_22[] = "TDA";
+static const char LF_ID3_DAY_MONTH_23[] = "TDAT";
+static const char LF_ID3_TIME_22[] = "TIM";
+static const char LF_ID3_TIME_23[] = "TIME";
+static const char LF_ID3_RECORDING_TIME[] = "TDRC";
+/* The owner of the POPM frame Windows Media Player reads and writes a rating in. */
+static const char LF_ID3_WMP_RATING_OWNER[] = "Windows Media Player 9 Series";
 
-	inline constexpr id3_frame_name id3_title{"TT2", "TIT2"};
-	inline constexpr id3_frame_name id3_artist{"TP1", "TPE1"};
-	inline constexpr id3_frame_name id3_album{"TAL", "TALB"};
-	inline constexpr id3_frame_name id3_album_artist{"TP2", "TPE2"};
-	inline constexpr id3_frame_name id3_genre{"TCO", "TCON"};
-	inline constexpr id3_frame_name id3_track{"TRK", "TRCK"};
-	inline constexpr id3_frame_name id3_disc{"TPA", "TPOS"};
-	inline constexpr id3_frame_name id3_copyright{"TCR", "TCOP"};
-	inline constexpr id3_frame_name id3_comment{"COM", "COMM"};
-	inline constexpr id3_frame_name id3_copyright_url{"WCP", "WCOP"};
-	inline constexpr id3_frame_name id3_rating{"POP", "POPM"};
-	// The year, day and month, and time ID3v2.3 keeps a date in; ID3v2.4's recording time replaces them.
-	inline constexpr id3_frame_name id3_year{"TYE", "TYER"};
-	inline constexpr id3_frame_name id3_day_month{"TDA", "TDAT"};
-	inline constexpr id3_frame_name id3_time{"TIM", "TIME"};
-	inline constexpr std::string_view id3_recording_time = "TDRC";
-	// The owner of the POPM frame Windows Media Player reads and writes a rating in.
-	inline constexpr std::string_view wmp_rating_owner = "Windows Media Player 9 Series";
+/* RIFF INFO list items, as the four characters of their ids. */
+static const char LF_INFO_TITLE[] = "INAM";
+static const char LF_INFO_ARTIST[] = "IART";
+static const char LF_INFO_COMMENT[] = "ICMT";
+static const char LF_INFO_COPYRIGHT[] = "ICOP";
+static const char LF_INFO_GENRE[] = "IGNR";
+static const char LF_INFO_CREATED[] = "ICRD";
 
-	// RIFF INFO list items, as the four characters of their ids.
-	inline constexpr char info_title[5] = "INAM";
-	inline constexpr char info_artist[5] = "IART";
-	inline constexpr char info_comment[5] = "ICMT";
-	inline constexpr char info_copyright[5] = "ICOP";
-	inline constexpr char info_genre[5] = "IGNR";
-	inline constexpr char info_created[5] = "ICRD";
+/* ASF's Content Description, whose five fields have no names of their own: these are the names the scan gives them, in
+   the order the object keeps them. */
+enum
+{
+	LF_ASF_CD_TITLE = 0,
+	LF_ASF_CD_AUTHOR = 1,
+	LF_ASF_CD_COPYRIGHT = 2,
+	LF_ASF_CD_DESCRIPTION = 3,
+	LF_ASF_CD_RATING = 4
+};
+static const char* const LF_ASF_CONTENT_DESCRIPTION_NAMES[5] = {"Title", "Author", "Copyright", "Description",
+                                                                "Rating"};
 
-	// ASF's Content Description, whose five fields have no names of their own: these are the names the scan
-	// gives them, in the order the object keeps them.
-	inline constexpr std::string_view asf_content_description[5] = {"Title", "Author", "Copyright", "Description",
-	                                                                "Rating"};
-	inline constexpr std::size_t asf_title = 0;
-	inline constexpr std::size_t asf_author = 1;
-	inline constexpr std::size_t asf_copyright = 2;
-	inline constexpr std::size_t asf_description = 3;
+/* The ASF descriptors Windows reads keywords and a rating from - and finds in an MP4's Xtra box too. */
+static const char LF_WM_CATEGORY[] = "WM/Category";
+static const char LF_WM_SHARED_USER_RATING[] = "WM/SharedUserRating";
 
-	// The ASF descriptors Windows reads keywords and a rating from - and finds in an MP4's Xtra box too.
-	inline constexpr std::string_view wm_category = "WM/Category";
-	inline constexpr std::string_view wm_shared_user_rating = "WM/SharedUserRating";
+#ifdef __cplusplus
 }
+#endif
+
+#endif

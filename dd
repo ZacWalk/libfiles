@@ -24,6 +24,7 @@ Commands:
   test          Build and run CTest for Debug and Release
   test-debug    Build and run CTest for Debug
   test-release  Build and run CTest for Release
+  asan          Build isolated sanitizer Debug and run CTest
   clean         Remove build directories for this OS
   fmt           Run clang-format on repo sources
   help          Show this help
@@ -56,6 +57,7 @@ case "$cmd" in
     test)         test_cfg debug "$@" && test_cfg release "$@" ;;
     test-debug)   test_cfg debug "$@" ;;
     test-release) test_cfg release "$@" ;;
+    asan)         test_cfg asan "$@" ;;
     clean)        rm -rf "build/x64-linux" "build/$os" ;;
     fmt)          find include src tests -type f \( -name '*.h' -o -name '*.hpp' -o -name '*.c' -o -name '*.cpp' -o -name '*.mm' \) -print0 2>/dev/null | xargs -0 -r clang-format -i ;;
     *)

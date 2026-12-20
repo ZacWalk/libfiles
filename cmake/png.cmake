@@ -1,12 +1,11 @@
 # libpng, for libfiles' PNG decoder and for its consumers: fetched as the release archive at its SHA-256
 # (cmake/dd-dependencies.json) and built by this recipe against libfiles' zlib. pnglibconf.h, which
-# libpng's own build generates, is Diffractor's, in cmake/libpng/; the fetched tree is upstream's own,
-# unmodified. CMakeLists.txt includes this when LIBFILES_PNG is on.
+# libpng's own build generates, is in cmake/libpng/; the fetched tree is upstream's own, unmodified.
+# CMakeLists.txt includes this when LIBFILES_PNG is on.
 #
-# Built as Diffractor built it: in C alone. libpng's SIMD filters are opt-in - Intel's behind
-# PNG_INTEL_SSE, which Diffractor never defined - and NEON is turned off rather than left to a
-# compiler that announces it, so every architecture runs the code Diffractor shipped. pngtest.c, a test
-# program, is not built.
+# Built in C alone. libpng's SIMD filters are opt-in - Intel's behind PNG_INTEL_SSE, which is not
+# defined - and NEON is turned off rather than left to a compiler that announces it, so every
+# architecture runs the same C. pngtest.c, a test program, is not built.
 
 include_guard(GLOBAL)
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/dependencies.cmake")
@@ -26,7 +25,7 @@ list(TRANSFORM _lf_png_sources PREPEND "${_lf_png_src}/")
 add_library(libfiles-png STATIC ${_lf_png_sources})
 add_library(libfiles::libpng ALIAS libfiles-png)
 
-target_include_directories(libfiles-png PUBLIC "${CMAKE_CURRENT_LIST_DIR}/libpng" "${_lf_png_src}")
+target_include_directories(libfiles-png SYSTEM PUBLIC "${CMAKE_CURRENT_LIST_DIR}/libpng" "${_lf_png_src}")
 target_link_libraries(libfiles-png PUBLIC libfiles::zlib)
 target_compile_definitions(libfiles-png PRIVATE PNG_ARM_NEON_OPT=0)
 

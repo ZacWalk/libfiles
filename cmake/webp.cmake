@@ -1,12 +1,12 @@
 # libwebp - its decoder, encoder, sharpyuv, mux and demux, and the quality estimate from its extras - for
 # libfiles' WebP decoder and for its consumers: fetched as the release archive at its SHA-256
-# (cmake/dd-dependencies.json) and built by this recipe, as libfiles::webp. The source list is
-# Diffractor's, which shipped it: every library source but the MIPS MSA ones. The fetched tree is
-# upstream's own, unmodified. CMakeLists.txt includes this when LIBFILES_WEBP is on.
+# (cmake/dd-dependencies.json) and built by this recipe, as libfiles::webp, from every library source but
+# the MIPS MSA ones. The fetched tree is upstream's own, unmodified. CMakeLists.txt includes this when
+# LIBFILES_WEBP is on.
 #
 # libwebp chooses its SIMD from what the compiler announces, and dispatches among them at run time:
 # MSVC compiles its SSE2, SSE4.1 and AVX2 paths on x86 and x64, and NEON on ARM64; GCC and Clang, told
-# nothing here, their baseline - SSE2 on x86-64, as Diffractor built it. WEBP_USE_THREAD is not
+# nothing here, their baseline - SSE2 on x86-64. WEBP_USE_THREAD is not
 # defined, so a decode runs on the caller's thread alone.
 
 include_guard(GLOBAL)
@@ -80,8 +80,9 @@ add_library(libfiles-webp STATIC
 add_library(libfiles::webp ALIAS libfiles-webp)
 
 # The sources include each other from the tree's root - "src/dsp/dsp.h" - and a consumer includes the
-# public headers as the system package installs them - "webp/decode.h" - which live under src/.
-target_include_directories(libfiles-webp PUBLIC "${_lf_webp_src}/src" "${_lf_webp_src}")
+# public headers as the system package installs them - "webp/decode.h" - which live under src/, as system headers: their
+# inline helpers cast const away, as libfiles' C does not.
+target_include_directories(libfiles-webp SYSTEM PUBLIC "${_lf_webp_src}/src" "${_lf_webp_src}")
 
 if(WIN32)
     target_compile_definitions(libfiles-webp PRIVATE UNICODE _UNICODE)

@@ -1,11 +1,11 @@
 # libde265, libheif's HEVC decoder, fetched as the release archive at its SHA-256
 # (cmake/dd-dependencies.json) and built by this recipe as libfiles::de265. The source list and the
-# headers its own build generates - config.h and de265-version.h, in cmake/libde265/ - are Diffractor's,
-# which shipped them; the fetched tree is upstream's own, unmodified. heif.cmake includes this.
+# headers its own build generates - config.h and de265-version.h - are in cmake/libde265/; the fetched
+# tree is upstream's own, unmodified. heif.cmake includes this.
 #
-# config.h turns on the SSE4.1 paths for MSVC on x86 and x64 only, as Diffractor's did, so a GCC build
-# runs libde265's C. The SSE sources are built on x86 alone, and Win32's stand-ins in extra/ - condition
-# variables and getopt - on Windows alone.
+# config.h turns on the SSE4.1 paths for MSVC on x86 and x64 only, so a GCC build runs libde265's C. The
+# SSE sources are built on x86 alone, and Win32's stand-ins in extra/ - condition variables and getopt -
+# on Windows alone.
 
 include_guard(GLOBAL)
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/dependencies.cmake")
@@ -50,7 +50,7 @@ add_library(libfiles::de265 ALIAS libfiles-de265)
 
 # Its generated headers first: "config.h" from the sources' own directory falls through to the include
 # path, and <libde265/de265-version.h> is found beside de265.h.
-target_include_directories(libfiles-de265 PUBLIC
+target_include_directories(libfiles-de265 SYSTEM PUBLIC
     "${CMAKE_CURRENT_LIST_DIR}/libde265" "${_lf_de265_src}")
 target_include_directories(libfiles-de265 PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/libde265/libde265" "${_lf_de265_src}/libde265")

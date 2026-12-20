@@ -1,8 +1,8 @@
 # skcms, Skia's colour management, for libjxl's colour transforms and for libfiles' consumers: fetched at
 # its pinned commit (cmake/dd-dependencies.json) and built by this recipe as libfiles::skcms. skcms makes
 # no releases, and Skia's generated archives differ from one download to the next, so it is the one
-# dependency pinned by commit rather than by an archive's SHA-256. The source list is Diffractor's, which
-# shipped it; the fetched tree is upstream's own, unmodified. cmake/jxl.cmake includes this.
+# dependency pinned by commit rather than by an archive's SHA-256. The fetched tree is upstream's own,
+# unmodified. cmake/jxl.cmake includes this.
 #
 # skcms compiles one translation unit per instruction set - the baseline, Haswell's AVX2 and Skylake's
 # AVX-512 - and chooses among them at run time. MSVC lets the intrinsics through on the baseline; GCC and
@@ -11,6 +11,7 @@
 
 include_guard(GLOBAL)
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/dependencies.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/arch.cmake")
 
 dd_dependency_arguments("${CMAKE_CURRENT_LIST_DIR}/dd-dependencies.json" skcms _lf_skcms_acquisition)
 FetchContent_Declare(skcms ${_lf_skcms_acquisition} SOURCE_SUBDIR "no-cmake-project")
@@ -32,7 +33,7 @@ if(WIN32)
     target_compile_definitions(libfiles-skcms PRIVATE UNICODE _UNICODE)
 endif()
 
-if(NOT MSVC AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i.86|x86)$")
+if(NOT MSVC AND _lf_x86)
     set_source_files_properties("${_lf_skcms_src}/src/skcms_TransformHsw.cc"
         PROPERTIES COMPILE_OPTIONS "-mavx2;-mf16c;-mfma")
     set_source_files_properties("${_lf_skcms_src}/src/skcms_TransformSkx.cc"

@@ -1,134 +1,100 @@
-# libfiles — agent instructions
+# libfiles
 
-[README.md](README.md): what libfiles covers, how to build and use it.
-[docs/design.md](docs/design.md): how each format is read, written and decoded -
-read the section for the format you change. The headers in `include/libfiles/`
-own the exact contracts; each source file's opening `// Purpose:` comment owns
-its own rules.
+A C17 library, prefix `lf_`, for reading and updating media files: scans, XMP, EXIF and IPTC, still-image decoding
+and encoding, camera raw, and safe metadata updates to images, audio and video. It builds for Windows, Linux and macOS
+on x64, x86 and ARM64, on [dd.h](include/dd.h) and the codecs it fetches. The workspace's shared rules are in
+[dd's docs](../dd/README.md); this file holds what is particular to libfiles.
 
-## Non-negotiables
+## Commands
 
-- **Standard C++23 only.** No OS header, application type or third-party library
-  in the public API. Files are reached through an interface the caller supplies
-  (`stream.h`), so it builds on Windows and Linux, for x64, x86 and ARM64.
-- **Codecs are fetched, not vendored, and built by libfiles' own recipes**
-  ([README.md](README.md#building-and-testing)). Never copy a codec's source
-  into the repository or patch a fetched tree; carry any configuration it needs
-  beside its recipe in `cmake/`. Keep each codec optional and the core building
-  without any. A tool a recipe needs is found on the path or fetched by SHA-256,
-  as NASM is on Windows.
-- **Never set the CRT.** `CMAKE_MSVC_RUNTIME_LIBRARY` is the consumer's choice.
-- **Parity in reading; writing may improve.** Applications already read their
-  files through libfiles, so what a file *reads as* must not change. Reading
-  matches its references - the XMP Toolkit, FFmpeg, libheif, libjxl, and the
-  readings Diffractor's and ImageWalker's tests record - but for deliberate
-  differences, each listed in
-  [docs/design.md](docs/design.md#where-libfiles-differs-on-purpose). *Writing*
-  is designed for Diffractor, not copied from the toolkit.
-- **One parser per format, one owner per concept.** One parser reads a format's
-  structure for its scan, decoder, writer and listing. A shared value has one
-  type and one conversion rule, a tag's number or name is given once, and one
-  table, which the writers follow, reads a property.
-  [The layers](docs/design.md#the-layers) name each owner: extend it, never add
-  a second. The ASF scanner keeps its own copy of `media_tags.cpp`'s words for
-  binary values and picture types; change both together.
-- **Reading is the hot path** - Diffractor spends most of its time indexing. A
-  scanner reads only the structure it needs, never image data it does not, and
-  locates rather than reads what the caller may not want. Measure a change by
-  the reads it issues (`reader::source_reads`), not only its time.
-- **Malformed input is normal input, and failure says why.** Parsing never reads
-  out of bounds, keeps what it can, and never throws for bad bytes. No public
-  call throws - for a file, a failing stream or codec, or misuse of the API -
-  but `std::bad_alloc` and what the caller's own stream, sink or callback
-  throws: a call answers a `result<T>` (`result.h`), or a struct whose flags and
-  `error` say what happened. Exceptions used inside libfiles - `read_error` from
-  the reader's accessors, the XMP model's `fault`, libjpeg's `error_exit` - are
-  caught before the public call returns. A codec callback's exception unwinds
-  through the codec's C frames, which MSVC unwinds only under `/EHs`: libfiles'
-  own sources are compiled with it (`src/CMakeLists.txt`), never `/EHsc`.
-- **`image_view` and `pixel_format` are libmug's and libdesktop's too:** the
-  same members, order and names - format and orientation each library's own
-  type, numbered alike - and the same numbers for the formats each reads.
-  libdesktop's `core::surface_view` shares those layout fields plus a planar
-  colour description; its view adapter refuses a non-BT.601 matrix. Change
-  shared fields in all three libraries together.
-- **A writer never leaves a partial file.** A change is either bounded and
-  patched in place, or protected by the caller's staging. A patch of more than
-  one write is ordered in steps so an interruption anywhere leaves a file that
-  reads whole, each field old or new. Every writer's patch is tested over every
-  state an interruption could leave (`patch_states` in `tests/interruptions.h`),
-  and a mutation that merges two steps must fail it.
-- **Every writable format reads back what it wrote.** A writer's new field joins
-  `tests/round_trip.h`.
+Run from the repository root: `.\dd.ps1 <command>` in PowerShell on Windows, `./dd <command>` on Linux and macOS.
+
+| Task | Command |
+| --- | --- |
+| Build Debug and Release | `.\dd.ps1 build` (`debug` or `release` for one) |
+| Test, headless | `.\dd.ps1 test-debug` (`test-release`, or `test` for both) |
+| One suite | `.\dd.ps1 test-debug -R libfiles-scan`: each suite is the CTest test `libfiles-<suite>` |
+| One case | `build\x64-windows\debug\libfiles_tests.exe scan.jpeg_record`; `--list` names the cases |
+| Sanitizers | `.\dd.ps1 asan`, a build of its own in `build\x64-windows\asan` |
+| Format | `.\dd.ps1 fmt`, with clang-format on `PATH`: Visual Studio's is in `VC\Tools\Llvm\x64\bin` |
+| Regenerate `src/libexif_*.c` | `python tools/port_libexif.py <libexif source tree>/libexif` |
+
+Other builds are configured by hand, in the MSVC environment `.\dd.ps1 env` imports: the fuzzer,
+`tests/fuzz_libfiles.c`, and a build with a codec off, which builds the codec's stub in its place.
+
+```powershell
+cmake --preset windows-debug -DLIBFILES_BUILD_FUZZER=ON
+cmake --build --preset windows-debug --target libfiles_fuzzer
+cmake --preset windows-debug -B build\x64-windows\no-jxl -DLIBFILES_JXL=OFF
+cmake --build build\x64-windows\no-jxl
+```
 
 ## Layout
 
-| Path | Holds |
-|---|---|
-| `include/libfiles/` | The public API, one header per area; `result.h` and `pixels.h` are shared by every area |
-| `cmake/version.h.in` | `libfiles/version.h`, generated into the build tree from `project()`'s version and the codec options |
-| `src/CMakeLists.txt` | The `libfiles` target, in a directory scope of its own so MSVC compiles libfiles' sources with `/EHs` |
-| `src/identify.cpp` | `identify()` and `file_types()`, the one table of formats and what each operation does with each |
-| `src/types.cpp`, `src/properties.cpp` | The shared values; the properties table, the reconciling rule and `read_properties` |
-| `src/dates.cpp`, `src/gps.cpp`, `src/text.cpp`, `src/photo_values.cpp`, with `src/date_internal.h`, `src/gps_internal.h`, `src/text_internal.h` and `src/photo_internal.h` | The conversions readers and writers share - dates, XMP's GPS text, text encodings, the values in a photo's blocks |
-| `src/vocabulary_internal.h` | The names ID3, RIFF INFO and ASF give the fields libfiles reads and writes |
-| `src/bmff_internal.h`, `src/heif_internal.h`, `src/mp4_internal.h`, `src/riff_internal.h`, `src/asf_internal.h`, `src/flv_internal.h`, `src/id3.cpp`, `src/tiff_internal.h`, `src/photoshop_internal.h` | The one parser of each structure, shared by the scans and the writers |
-| `src/reader.cpp` | The memory stream and the windowed reader |
-| `src/scan.cpp`, `src/scan_<format>.cpp` | `scan()`, `thumbnails()` and one scanner per still format |
-| `src/media.cpp`, `src/media_internal.h`, `src/scan_media_<container>.cpp` | `scan_media` and one scanner per container |
-| `src/media_video.cpp`, `src/media_audio.cpp`, `src/media_tags.cpp` | The codec headers and the tags the containers share |
-| `src/exif.cpp`, `src/exif_write.cpp`, `src/exif_listing.cpp` | Reading, writing and listing EXIF |
-| `src/libexif_*`, `tools/port_libexif.py` | libexif's tag names, value text and maker note decoders, ported by the tool and kept close to libexif. Change the tool, not the files it writes; libexif's notices stay |
-| `src/iptc.cpp`, `src/icc.cpp` | Reading and listing IPTC-IIM and ICC profiles |
-| `src/decode.cpp`, `src/decode_<format>.cpp`, `src/hdr.cpp` | The decode framework, one decoder per format, and an HDR picture's mapping to SDR, its signal's light, and an SDR edit carried into it |
-| `src/gain_map.cpp` | A gain map's ISO 21496-1 metadata read and written, a gain map made for an HDR picture, and Apple's said in ISO 21496-1's terms |
-| `src/document*.cpp` | Native documents: dispatch, BGRA, and the BMP, GIF, TIFF, PCX and WPG readers |
-| `src/encode_*.cpp`, `src/jpeg_carry.cpp`, `src/jpeg_gain_map.cpp` | The encoders and the metadata each carries, native document encoding, lossless JPEG transforms, a JPEG's segments carried into its re-encoding, and its gain map found, described, marked and attached |
-| `src/raw.cpp`, `src/raw_listing.cpp`, `src/dng_xmp_sdk.cpp` | Camera raw over LibRaw, and the DNG SDK's XMP backend over libfiles' XMP |
-| `src/write.cpp`, `src/write_<format>.cpp` | The update framework and one planner per format |
-| `src/legacy.h`, `src/legacy_photo.cpp`, `src/tiff_editor.cpp` | A photo's EXIF, IPTC and Photoshop resources edited; TIFF directories edited by appending |
-| `src/xmp_*.cpp` | The XMP data model: XML, namespaces and paths, RDF, the `meta` API, serialization |
-| `src/md5.cpp`, `src/zlib.cpp` | MD5 for the IPTC digest; inflate and CRC-32 for PNG |
-| `cmake/*.cmake`, the folders beside them | One recipe per codec, with the headers its own build would generate |
-| `cmake/dd-dependencies.json` | The pins |
-| `tests/` | `TEST("name")` blocks with `CHECK` macros. `builders.h` and `media_builders.h` build the files the tests read; `round_trip.h` and `interruptions.h` hold every writer to reading back and to surviving interruption; `agreement_tests.cpp` holds the operations to agreeing about a file |
+| Path | What it holds |
+| --- | --- |
+| `include/libfiles/` | The public headers, one per subject; the build makes `version.h` from `cmake/version.h.in` |
+| `CMakeLists.txt` | The read side's sources: scans, metadata, properties, HDR, ICC, the media writers; the tests |
+| `cmake/pixels_sources.cmake` | The pixels side's: decoding, encoding, documents, raw, the plan and the photo writers |
+| `src/identify.c` | The format table, `rows[]`: what each operation does with each format |
+| `src/legacy_photo.c`, `src/tiff_editor.c` | Edits to EXIF, IPTC and Photoshop resources, and to TIFF directories |
+| `tests/` | The suites; their support, `lf_*_support.h`; references that call a codec, `*_reference_<codec>.c` |
 
-## Verifying a change
+## Rules
 
-Build and test as [README.md](README.md#building-and-testing) shows. Run one
-test with `build\x64-windows\debug\libfiles_tests.exe "<part of the name>"`;
-read the test count, not just the exit code. Done means both configurations pass
-on Windows with no warning at MSVC's `/W4`, and GCC builds both warning-free (on
-Linux or WSL, `./dd test` uses GCC), since some GCC warnings,
-`-Wstringop-overflow` among them, appear only when it optimizes. On GCC 15 and
-later the test target alone turns off `-Warray-bounds`, `-Wstringop-overflow`
-and `-Wrestrict`, false positives in the libstdc++ code the tests inline; the
-library keeps them. Lint with clang-tidy and `.clang-tidy` (its bug-finding and
-performance checks), and fix what it finds in libfiles' own code.
+- **Memory is the caller's** ([design.md](docs/design.md#data)): the `alloc-sites` test fails a call to the C
+  runtime's allocator in `src` or `include`; libpng and libjxl allocate through `src/codec_memory.c`, and what the
+  other codecs allocate is given back through their own calls before the call returns or at the instance's close.
+- **A packed block's layout is its version**: a layout change increments the version beside its magic, such as
+  `LF_SCAN_PARTS_VERSION`, and `src/scan.c` asserts the sizes, `lf_scan_record`'s 1280 bytes among them.
+- **A file never fails a scan** ([design.md](docs/design.md#the-apis-conventions)): `lf_scan`, `lf_scan_pack`,
+  `lf_scan_media` and `lf_read_properties` give a bad file a result whose status says why.
+- **libfiles makes no thread** ([design.md](docs/design.md#threads)): its work spreads only over the caller's
+  `dd_dispatch`, and only libheif and libaom make threads of their own.
+- **Every codec is optional**: each `LIBFILES_<CODEC>` option builds the codec's glue or its `src/<codec>_none.c` stub,
+  and `version.h`'s `LF_HAS_*` are enum constants, which `#if` reads as 0: test them as values.
+- **C++ is fenced** ([c.md](../dd/docs/c.md#fenced-c)): `src/raw_libraw.cpp` and `src/dng_xmp_sdk.cpp` catch every
+  exception at their C interface.
+- **libfiles opens no path**: files come through the caller's `dd_file_reader`, `dd_file_writer` or `lf_scan_source`.
+- **A four-character code is a number** with the code in a comment (`src/mp4_internal.h`), and a test helper's prefix
+  is `lft_`.
+- **Each file starts** with its copyright, an SPDX line and a `// Purpose:` comment: `src/libexif_*`,
+  `src/exif_listing.c`, `src/iptc.c` and `tools/port_libexif.py` are LGPL-2.1-or-later, the rest MPL-2.0.
+- **A suite is listed** in `CMakeLists.txt`'s `_lf_test_sources` and `_lf_test_suites`, or `cmake/pixels_tests.cmake`,
+  as `const dd_test_suite lf_<name>_suite`, and `lft_fixture` skips a case when the run has no `--data` folder.
+- **A write keeps what it does not change** ([design.md](docs/design.md#writing-safely)): `lft_check_round_trip`
+  holds each writable format to its `LFT_FIELD_*` mask, and `lft_patch_states` to reading whole after an interruption.
 
-| After changing | Also |
-|---|---|
-| A codec recipe or a size computation | Build for x86, where `size_t` is 32 bits, and for ARM64: with MSVC's x64-to-ARM64 compiler, and with GCC or Clang for aarch64 Linux, whose suite runs under QEMU's user-mode emulation. The suite holds a codec to what the same codec gives, so a wrong SIMD path can pass it: compare what the codecs write and decode in a SIMD build with a build of their C alone - one whose `CMAKE_SYSTEM_PROCESSOR` `cmake/arch.cmake` does not know |
-| The HEIF or JPEG XL scanner | Compare it with the pinned libheif and libjxl over real files, whole, cut short and corrupted: it reproduces what they report, down to the damaged files they refuse, and the suite's files are built to agree with them |
-| A container scanner or a codec header reader | Compare it with FFmpeg over real files, and run Diffractor's *Should read media with libfiles*, which compares the two over Diffractor's fixtures |
-| EXIF reading | Run Diffractor's *Should read EXIF as Diffractor's parser did*: a record of its fixtures' blocks read whole, cut short and corrupted byte by byte, far more than this suite holds. A difference it catches is a fault, or deliberate and listed in docs/design.md and the test's comment |
-| Native document decoding | Run ImageWalker's `.\dd.ps1 test -L imagewalker-imaging`, which holds the native readers to its record and checks native storage, metadata, fallbacks, cancellation and allocation limits. Do not replace it with BGRA-only checks; keep the borrowed-input path free of unnecessary copies |
+## Boundaries
 
-Diffractor, ImageWalker, fast-draw and zpilot build a sibling `../libfiles`
-checkout in place of their pin when there is one, so their tests exercise your
-working tree.
+- **Always:** build and test the consumers beside this checkout: Diffractor and all ImageWalker releases, and fast-draw and zpilot
+  for `libfiles::png` ([workspace.md](../dd/docs/workspace.md#what-depends-on-what)). Diffractor's `files_2` suite
+  holds libfiles' media reading to FFmpeg's, and its EXIF to Diffractor's old parser and to libexif.
+- **Ask first:** before changing a public header, a packed block's layout or version, what an existing file reads or
+  writes as, a pin in `cmake/dd-dependencies.json`, or dd.h ([dd-h.md](../dd/docs/dd-h.md#changing-it)).
+- **Never:** patch a fetched codec, whose tree is upstream's own; configure it in its `cmake/<codec>.cmake`.
+- **Never:** set `CMAKE_MSVC_RUNTIME_LIBRARY`: the C runtime is the consumer's choice.
+- **Never:** edit a `src/libexif_*.c` file by hand; change `tools/port_libexif.py` and run it again.
 
-## Style
+## Before finishing
 
-Tabs, snake_case, a `// Purpose:` comment atop every file, and comments only
-where the code needs explaining - usually why the toolkit does something. A new
-file carries `SPDX-License-Identifier: MPL-2.0`. Only code ported from libexif
-or libiptcdata keeps `LGPL-2.1-or-later`; never copy that header into a file of
-libfiles' own (see the README's [Licence](README.md#licence)).
+1. `.\dd.ps1 build` without a warning, and `./dd build` with GCC on Linux, whose optimizer finds warnings MSVC does
+   not ([build.md](../dd/docs/build.md#checking-a-change)).
+2. `.\dd.ps1 test-debug -R libfiles-<suite>` for what the change touches, then `.\dd.ps1 test` and `.\dd.ps1 asan`,
+   reading the counts: a case without its fixture skips. Then `.\dd.ps1 fmt`.
+3. After a change behind a codec option, the build with that codec off (Commands).
+4. After a change to a recipe or to size arithmetic, ARM64 and x86, where `size_t` is 32 bits: ImageWalker's
+   `x86-release` preset builds this checkout for x86.
+5. The consumers named under Boundaries.
+6. Report the commands you ran, what failed, and the platforms you did not check.
 
-`.\dd.ps1 fmt` applies `.clang-format` - tabs, Allman braces, 120 columns - to
-`include`, `src` and `tests`, and needs clang-format on the PATH: Visual Studio
-installs one in `VC\Tools\Llvm\x64\bin`, but dd looks only on the PATH.
-`.clang-format-ignore` keeps it off the codec headers in
-`cmake/` and the code ported from libexif and libiptcdata; fence a hand-laid
-table with `// clang-format off` and `on`.
+## Documents
+
+| Read | When |
+| --- | --- |
+| [docs/design.md](docs/design.md) | before changing how the parts fit, how a format is read or written, or a codec |
+| [README.md](README.md) | for the public headers, and examples of calling them |
+| [../dd/docs/memory.md](../dd/docs/memory.md) | before allocating, or adding a result or an instance |
+| [../dd/docs/c.md](../dd/docs/c.md) | before writing C: names, headers, warnings, fenced files |
+| [../dd/docs/testing.md](../dd/docs/testing.md) | before adding a suite, or a test of a call that allocates |
+| [../dd/docs/build.md](../dd/docs/build.md) | before changing a recipe, a pin, the presets or the checks |

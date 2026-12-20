@@ -71,6 +71,15 @@
       }
     },
     {
+      "name": "windows-asan",
+      "inherits": "windows",
+      "binaryDir": "${sourceDir}/build/x64-windows/asan",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "LIBFILES_SANITIZE": "ON"
+      }
+    },
+    {
       "name": "linux-debug",
       "inherits": "linux",
       "binaryDir": "${sourceDir}/build/x64-linux/debug",
@@ -84,6 +93,15 @@
       "binaryDir": "${sourceDir}/build/x64-linux/release",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "linux-asan",
+      "inherits": "linux",
+      "binaryDir": "${sourceDir}/build/x64-linux/asan",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "LIBFILES_SANITIZE": "ON"
       }
     },
     {
@@ -125,9 +143,33 @@
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_OSX_ARCHITECTURES": "x86_64"
       }
+    },
+    {
+      "name": "x64-macos-asan",
+      "inherits": "macos",
+      "binaryDir": "${sourceDir}/build/x64-macos/asan",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_OSX_ARCHITECTURES": "x86_64",
+        "LIBFILES_SANITIZE": "ON"
+      }
+    },
+    {
+      "name": "arm64-macos-asan",
+      "inherits": "macos",
+      "binaryDir": "${sourceDir}/build/arm64-macos/asan",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_OSX_ARCHITECTURES": "arm64",
+        "LIBFILES_SANITIZE": "ON"
+      }
     }
   ],
   "buildPresets": [
+    { "name": "windows-asan", "configurePreset": "windows-asan" },
+    { "name": "linux-asan", "configurePreset": "linux-asan" },
+    { "name": "x64-macos-asan", "configurePreset": "x64-macos-asan" },
+    { "name": "arm64-macos-asan", "configurePreset": "arm64-macos-asan" },
     {
       "name": "windows-debug",
       "configurePreset": "windows-debug",
@@ -194,6 +236,30 @@
     }
   ],
   "testPresets": [
+    {
+      "name": "windows-asan",
+      "configurePreset": "windows-asan",
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error" }
+    },
+    {
+      "name": "linux-asan",
+      "configurePreset": "linux-asan",
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error" }
+    },
+    {
+      "name": "x64-macos-asan",
+      "configurePreset": "x64-macos-asan",
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error" }
+    },
+    {
+      "name": "arm64-macos-asan",
+      "configurePreset": "arm64-macos-asan",
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error" }
+    },
     {
       "name": "windows-debug",
       "configurePreset": "windows-debug",

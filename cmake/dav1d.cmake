@@ -1,14 +1,11 @@
 # dav1d, libheif's AV1 decoder and FFmpeg's, fetched as the release archive at its SHA-256
 # (cmake/dd-dependencies.json) and built by this recipe as libfiles::dav1d. The source list, the
-# configuration its own build generates and the four files that compile its templates at 8 and 16 bits -
-# all in cmake/dav1d/ - are Diffractor's, which shipped them, but for the aarch64 sources and
-# configuration, which are libfiles'; the fetched tree is upstream's own, unmodified. heif.cmake includes
-# this.
+# configuration its own build generates and the four files that compile its templates at 8 and 16 bits
+# are in cmake/dav1d/; the fetched tree is upstream's own, unmodified. heif.cmake includes this.
 #
-# On x86-64 and x86 with NASM, its assembly is built with Diffractor's configuration: cmake/dav1d/x86/
-# config.h, which reads _M_AMD64 and so takes the 32-bit C paths beside 64-bit assembly under GCC, and
-# without unistd.h cannot count processors there, so decodes on one thread, as Diffractor's build did;
-# and a config.asm for Windows' object formats or for ELF.
+# On x86-64 and x86 with NASM, cmake/dav1d/x86/config.h chooses the C paths matching the compiler's
+# target, and config.asm chooses the matching assembly for Windows, ELF or Mach-O. This configuration
+# leaves processor counting off on Unix, so automatic thread selection there uses one thread.
 #
 # On ARM64 with GCC or Clang, on Linux and Apple's platforms, its aarch64 assembly is built: GAS-syntax
 # .S files the compiler preprocesses and assembles - Neon, with dot-product, int8 matrix multiply and SVE2
@@ -55,20 +52,7 @@ set(_lf_dav1d_x86
     src/x86/looprestoration16_sse.asm src/x86/looprestoration_avx2.asm
     src/x86/looprestoration_avx512.asm src/x86/looprestoration_sse.asm src/x86/mc16_avx2.asm
     src/x86/mc16_avx512.asm src/x86/mc16_sse.asm src/x86/mc_avx2.asm src/x86/mc_avx512.asm
-    src/x86/mc_sse.asm src/x86/msac.asm src/x86/pal.asm src/x86/refmvs.asm src/x86/cdef16_avx2.asm
-    src/x86/cdef16_avx512.asm src/x86/cdef16_sse.asm src/x86/cdef_avx2.asm src/x86/cdef_avx512.asm
-    src/x86/cdef_sse.asm src/x86/cpuid.asm src/x86/filmgrain16_avx2.asm src/x86/filmgrain16_avx512.asm
-    src/x86/filmgrain16_sse.asm src/x86/filmgrain_avx2.asm src/x86/filmgrain_avx512.asm
-    src/x86/filmgrain_sse.asm src/x86/ipred16_avx2.asm src/x86/ipred16_avx512.asm
-    src/x86/ipred16_sse.asm src/x86/ipred_avx2.asm src/x86/ipred_avx512.asm src/x86/ipred_sse.asm
-    src/x86/itx16_avx2.asm src/x86/itx16_avx512.asm src/x86/itx16_sse.asm src/x86/itx_avx2.asm
-    src/x86/itx_avx512.asm src/x86/itx_sse.asm src/x86/loopfilter16_avx2.asm
-    src/x86/loopfilter16_avx512.asm src/x86/loopfilter16_sse.asm src/x86/loopfilter_avx2.asm
-    src/x86/loopfilter_avx512.asm src/x86/loopfilter_sse.asm src/x86/looprestoration16_avx2.asm
-    src/x86/looprestoration16_avx512.asm src/x86/looprestoration16_sse.asm
-    src/x86/looprestoration_avx2.asm src/x86/looprestoration_avx512.asm src/x86/looprestoration_sse.asm
-    src/x86/mc16_avx2.asm src/x86/mc16_avx512.asm src/x86/mc16_sse.asm src/x86/mc_avx2.asm
-    src/x86/mc_avx512.asm     src/x86/mc_sse.asm src/x86/msac.asm src/x86/pal.asm src/x86/refmvs.asm src/x86/lf_mask.asm)
+    src/x86/mc_sse.asm src/x86/msac.asm src/x86/pal.asm src/x86/refmvs.asm src/x86/lf_mask.asm)
 list(TRANSFORM _lf_dav1d_x86 PREPEND "${_lf_dav1d_src}/")
 
 set(_lf_dav1d_templates
@@ -133,7 +117,7 @@ else()
 endif()
 add_library(libfiles::dav1d ALIAS libfiles-dav1d)
 
-target_include_directories(libfiles-dav1d PUBLIC "${_lf_dav1d_src}/include")
+target_include_directories(libfiles-dav1d SYSTEM PUBLIC "${_lf_dav1d_src}/include")
 target_include_directories(libfiles-dav1d PRIVATE "${_lf_dav1d_cmake}" "${_lf_dav1d_src}")
 
 # The template files include each template by its name alone, from dav1d's src/.

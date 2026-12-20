@@ -1,12 +1,12 @@
 # LibRaw, for libfiles' consumers' camera raw decoding - and, with the DNG SDK beside it, DNG decoding:
 # fetched as the release archive at its SHA-256 (cmake/dd-dependencies.json) and built by this recipe as
-# libfiles::raw, from the source list Diffractor built - its library's sources, without RawSpeed, the
-# samples or the placeholder units - with the DNG SDK (USE_DNGSDK) and libjpeg (USE_JPEG). A caller that
-# hands LibRaw a dng_host decodes DNGs through the SDK, JPEG XL ones among them. The fetched tree is
-# upstream's own, unmodified. CMakeLists.txt includes this when LIBFILES_RAW is on.
+# libfiles::raw, from its library's sources - without RawSpeed, the samples or the placeholder units -
+# with the DNG SDK (USE_DNGSDK) and libjpeg (USE_JPEG). A caller that hands LibRaw a dng_host decodes
+# DNGs through the SDK, JPEG XL ones among them. The fetched tree is upstream's own, unmodified.
+# CMakeLists.txt includes this when LIBFILES_RAW is on.
 #
 # A consumer defines LibRaw's build switches - LIBRAW_NODLL, USE_DNGSDK and the rest - itself before it
-# includes libraw/libraw.h, as Diffractor does, so they are this library's own.
+# includes libraw/libraw.h, so they are this library's own.
 
 include_guard(GLOBAL)
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/dependencies.cmake")
@@ -56,8 +56,10 @@ add_library(libfiles::raw ALIAS libfiles-raw)
 target_include_directories(libfiles-raw SYSTEM PUBLIC "${_lf_raw_src}")
 target_link_libraries(libfiles-raw PUBLIC libfiles::dng libfiles::jpeg)
 
+# LibRaw's linear-curve path for 8-bit DNG rasters writes only half of its raw store, and without this switch the
+# other half is whatever the heap held. LIBRAW_CALLOC_RAWSTORE makes LibRaw zero its raw store instead.
 target_compile_definitions(libfiles-raw PRIVATE LIBRAW_NODLL LIBRAW_LIBRARY_BUILD LIBRAW_BUILDLIB USE_DNGSDK USE_JPEG
-    QT_NO_DEBUG QT_LARGEFILE_SUPPORT)
+    QT_NO_DEBUG QT_LARGEFILE_SUPPORT LIBRAW_CALLOC_RAWSTORE)
 
 # The datastream constructors that take a wide path exist only where the OS takes one.
 if(WIN32)
@@ -69,3 +71,10 @@ set_target_properties(libfiles-raw PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # Upstream is not warning-clean, and it is not libfiles' to fix.
 target_compile_options(libfiles-raw PRIVATE -w)
+
+# LibRaw's lossless JPEG decoder shifts by len - 1 where len can be 0 (ljpeg_diff): a zero difference, or the zero bits
+# an end of file supplies. Upstream is not patched, so its shifts recover under the GCC sanitizer build: UBSan still
+# prints each report with its stack, and the run goes on. Every other check stays fatal.
+if(LIBFILES_SANITIZE AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(libfiles-raw PRIVATE -fsanitize-recover=shift)
+endif()

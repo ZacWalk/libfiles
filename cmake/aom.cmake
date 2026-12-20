@@ -263,7 +263,7 @@ endif()
 add_library(libfiles::aom ALIAS libfiles-aom)
 
 # Its public headers are aom/ under its root, as its consumers include them.
-target_include_directories(libfiles-aom PUBLIC "${_lf_aom_src}")
+target_include_directories(libfiles-aom SYSTEM PUBLIC "${_lf_aom_src}")
 target_include_directories(libfiles-aom PRIVATE "${_lf_aom_cmake}")
 
 if(NOT WIN32)

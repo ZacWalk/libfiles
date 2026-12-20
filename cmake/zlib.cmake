@@ -1,12 +1,12 @@
 # zlib-ng, built zlib-compatible, for libpng and for libfiles' consumers: fetched as the release archive
 # at its SHA-256 (cmake/dd-dependencies.json) and built by this recipe. The source list, the definitions
-# and the three headers zlib-ng's own build generates - zlib.h, zconf.h and zlib_name_mangling.h, in
-# cmake/zlib-ng/ - are Diffractor's, which shipped them; the fetched tree is upstream's own, unmodified.
-# CMakeLists.txt includes this when LIBFILES_PNG is on.
+# and the three headers zlib-ng's own build generates - zlib.h, zconf.h and zlib_name_mangling.h - are in
+# cmake/zlib-ng/; the fetched tree is upstream's own, unmodified. CMakeLists.txt includes this when
+# LIBFILES_PNG is on.
 #
 # The generated headers are reached by a quoted include from the sources. The fetched tree holds only
 # their templates, so the quoted search falls through to the include path, where this recipe puts
-# libfiles' own. gzread.c is left out, as Diffractor left it: nothing reads a gzip file through zlib.
+# libfiles' own. gzread.c is left out: nothing reads a gzip file through zlib.
 #
 # zlib-ng compiles one source per instruction set and dispatches among them at run time. The x86
 # sources are built on x86-64 and x86; on ARM64 the Neon sources, which AArch64 always runs, and the
@@ -93,7 +93,7 @@ list(TRANSFORM _lf_zlib_sources PREPEND "${_lf_zlib_src}/")
 add_library(libfiles-zlib STATIC ${_lf_zlib_sources} ${_lf_zlib_x86_sources} ${_lf_zlib_arm_sources})
 add_library(libfiles::zlib ALIAS libfiles-zlib)
 
-target_include_directories(libfiles-zlib PUBLIC "${CMAKE_CURRENT_LIST_DIR}/zlib-ng" "${_lf_zlib_src}")
+target_include_directories(libfiles-zlib SYSTEM PUBLIC "${CMAKE_CURRENT_LIST_DIR}/zlib-ng" "${_lf_zlib_src}")
 target_compile_definitions(libfiles-zlib PRIVATE ${_lf_zlib_definitions})
 set_target_properties(libfiles-zlib PROPERTIES POSITION_INDEPENDENT_CODE ON C_STANDARD 11)
 

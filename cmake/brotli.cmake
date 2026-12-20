@@ -1,7 +1,7 @@
 # Brotli - its C decoder and encoder - for libfiles' JPEG XL support and for its consumers: fetched as
 # the release archive at its SHA-256 (cmake/dd-dependencies.json) and built by this recipe as
-# libfiles::brotli. The source list is Diffractor's, which shipped it: every source of c/common, c/dec and
-# c/enc. The fetched tree is upstream's own, unmodified. cmake/jxl.cmake includes this.
+# libfiles::brotli, from every source of c/common, c/dec and c/enc. The fetched tree is upstream's own,
+# unmodified. cmake/jxl.cmake includes this.
 
 include_guard(GLOBAL)
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/dependencies.cmake")
@@ -28,7 +28,9 @@ list(TRANSFORM _lf_brotli_sources PREPEND "${_lf_brotli_src}/")
 add_library(libfiles-brotli STATIC ${_lf_brotli_sources})
 add_library(libfiles::brotli ALIAS libfiles-brotli)
 
-target_include_directories(libfiles-brotli PUBLIC "${_lf_brotli_src}/include")
+# Its headers declare their array parameters with a length, which libfiles' C refuses as variable-length arrays, so they
+# reach consumers as system headers, as every codec's do.
+target_include_directories(libfiles-brotli SYSTEM PUBLIC "${_lf_brotli_src}/include")
 
 if(WIN32)
     target_compile_definitions(libfiles-brotli PRIVATE UNICODE _UNICODE)

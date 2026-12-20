@@ -2,179 +2,221 @@
 // Copyright 2026  Zac Walker
 // SPDX-License-Identifier: MPL-2.0
 
-// Purpose: Updating the metadata a file stores. An update is planned from a structural read of the
-// file, as source byte ranges replaced in order. A plan that changes no length can be patched where
-// the file lies; any other is written in one pass from the source to a destination the caller has
-// staged, so the source is never modified partway.
+// Purpose: Updating the metadata a file stores, planned and then applied. A plan is made from a structural read of the
+// file, as source byte ranges replaced in order, and it records the file it was planned from - its size and a digest of
+// its head and of every range it replaces - so applying it to any other file is DD_CHANGED. A plan that changes no
+// length, or adds only at the end, can be patched where the file lies, a step at a time so an interruption leaves a
+// file that reads whole; any other is written in one pass from the source to a destination the caller has staged, so
+// the source is never modified partway.
+//
+// A plan is an instance, not a result: it is made in an arena the caller gives, where its replacement data lives until
+// the arena is freed or restored past it. A packet read is a packed result in the caller's dd_pack.
 
-#pragma once
+#ifndef LF_WRITE_H
+#define LF_WRITE_H
 
-#include "libfiles/reader.h"
-#include "libfiles/result.h"
-#include "libfiles/scan.h"
-#include "libfiles/stream.h"
+#include "dd.h"
+#include "libfiles/identify.h"
 #include "libfiles/types.h"
 #include "libfiles/xmp.h"
 
-#include <cstdint>
-#include <optional>
-#include <span>
-#include <string>
-#include <utility>
-#include <vector>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
-namespace libfiles
+#ifdef __cplusplus
+extern "C"
 {
-	// The bytes [offset, offset + length) of the source, replaced by data. A length of zero inserts.
-	struct replacement
-	{
-		replacement() = default;
+#endif
 
-		replacement(const std::uint64_t at, const std::uint64_t replaced, std::vector<std::uint8_t> with,
-		            const std::uint8_t order = 0) : offset(at), length(replaced), data(std::move(with)), step(order)
-		{
-		}
+/* The bytes [offset, offset + length) of the source, replaced by data. A length of zero inserts. */
+typedef struct lf_replacement
+{
+	uint64_t offset;
+	uint64_t length;
+	dd_view_u8 data;
+	/* When the file is patched where it lies, patches are written a step at a time, lowest first, each step flushed
+	   before the next begins. A one-pass rewrite ignores it. */
+	uint8_t step;
+} lf_replacement;
 
-		std::uint64_t offset = 0;
-		std::uint64_t length = 0;
-		std::vector<std::uint8_t> data;
-		// When the file is patched where it lies, patches are written a step at a time, lowest first,
-		// each step flushed before the next begins. A one-pass rewrite ignores it.
-		std::uint8_t step = 0;
-	};
+typedef struct lf_replacement_list
+{
+	const lf_replacement* p;
+	size_t len;
+} lf_replacement_list;
 
-	// How a file changes: source ranges replaced, sorted and never overlapping. Everything between
-	// them is kept as it is.
-	struct write_plan
-	{
-		std::uint64_t source_size = 0;
-		std::vector<replacement> replacements;
-		// Why the file cannot be updated. Empty when it can.
-		std::string error;
+/* How a file changes: source ranges replaced, sorted and never overlapping; everything between them is kept as it is. A
+   plan is ok when error.status is DD_OK; otherwise error says why the file cannot be updated, and its status what kind
+   of refusal it is. An instance: its replacements live in the arena it was planned in. */
+typedef struct lf_write_plan
+{
+	uint64_t source_size;
+	/* FNV-1a, 64 bits, over the source's first bytes (up to 4 KiB) and the bytes of every range a replacement replaces,
+	   in order, as they were when the plan was made. */
+	uint64_t source_digest;
+	lf_replacement_list replacements;
+	dd_error error;
+} lf_write_plan;
 
-		bool ok() const noexcept { return error.empty(); }
-		// True when no replacement changes length, so the file can be patched where it lies.
-		bool in_place() const noexcept;
-		// True when the file can be updated where it lies without moving anything it holds: every
-		// replacement keeps its length, except what is added at the very end of the file.
-		bool patchable() const noexcept;
-		std::uint64_t result_size() const noexcept;
-	};
+bool lf_write_plan_ok(const lf_write_plan* plan);
+/* True when no replacement changes length, so the file can be patched where it lies. */
+bool lf_write_plan_in_place(const lf_write_plan* plan);
+/* True when the file can be updated where it lies without moving anything it holds: every replacement keeps its length,
+   except what is added at the very end of the file. */
+bool lf_write_plan_patchable(const lf_write_plan* plan);
+uint64_t lf_write_plan_result_size(const lf_write_plan* plan);
 
-	// What a file holds outside its XMP packet, written wherever its format keeps it: EXIF, IPTC and
-	// Photoshop resources in a photo; ID3 frames, RIFF INFO, ASF attributes and MP4 boxes in audio and
-	// video. A field that is set replaces what the file holds, and an empty text or list removes it; a
-	// field that is not set is left as it is.
-	struct legacy_edits
-	{
-		std::optional<std::string> title;
-		std::optional<std::string> description;
-		std::optional<std::string> copyright;
-		std::optional<std::vector<std::string>> creators;
-		std::optional<std::vector<std::string>> keywords;
-		// Stars from 0 to 5, and the percent scale Windows reads beside them. Without a percent, a format that
-		// keeps one takes the stars' own, percent_from_stars: always in ASF and MP4, which every rating writes,
-		// and in EXIF where the block already holds a RatingPercent, which a reader would otherwise take over
-		// the new stars.
-		std::optional<int> rating;
-		std::optional<int> rating_percent;
-		// As XMP writes dates: "YYYY-MM-DDThh:mm:ss".
-		std::optional<std::string> date_original;
-		std::optional<std::string> date_digitized;
-		// As XMP writes GPS coordinates: "DDD,MM,SSk" or "DDD,MM.mmk". Empty takes the coordinate and its reference out.
-		std::optional<std::string> gps_latitude;
-		std::optional<std::string> gps_longitude;
-		// The orientation, 1 to 8 as EXIF numbers them: a photo's EXIF orientation. A HEIF is turned as it shows -
-		// the picture libheif decodes, its images' rotations and mirrors applied - by writing them anew, and its EXIF
-		// takes the orientation they come to; a JPEG XL's codestream takes it, and its EXIF with it - in one made from
-		// a JPEG, only where the EXIF it gives that JPEG back with holds one to take it.
-		std::optional<int> orientation;
-		std::optional<std::string> city;
-		std::optional<std::string> state;
-		std::optional<std::string> country;
-		std::optional<std::string> credit;
-		std::optional<std::string> source;
-		// What audio and video tags hold - ID3 frames, RIFF INFO - beside the packet. A photo keeps its comment in
-		// Windows' XPComment too, and in a UserComment its EXIF already holds; its title and description go to
-		// Windows' XPTitle and XPSubject.
-		std::optional<std::string> artist;
-		std::optional<std::string> album;
-		std::optional<std::string> album_artist;
-		std::optional<std::string> genre;
-		std::optional<std::string> comment;
-		// "3", or "3/12" with the total.
-		std::optional<std::string> track;
-		std::optional<std::string> disc;
-		std::optional<std::string> copyright_url;
-		// A year alone, for a format that keeps a date; date_digitized takes its place when both are set.
-		std::optional<int> year;
-	};
+/* What a file holds outside its XMP packet, written wherever its format keeps it: EXIF, IPTC and Photoshop resources in
+   a photo; ID3 frames, RIFF INFO, ASF attributes and MP4 boxes in audio and video. A field that is set replaces what
+   the file holds, and an empty text or list removes it; a field that is not set is left as it is. Input only, read
+   during the planning call. */
+typedef struct lf_legacy_edits
+{
+	bool has_title;
+	dd_string title;
+	bool has_description;
+	dd_string description;
+	bool has_copyright;
+	dd_string copyright;
+	bool has_creators;
+	dd_view_string creators;
+	bool has_keywords;
+	dd_view_string keywords;
+	/* Stars from 0 to 5, and the percent scale Windows reads beside them. Without a percent, a format that keeps one
+	   takes the stars' own, lf_percent_from_stars: always in ASF and MP4, which every rating writes, and in EXIF where
+	   the block already holds a RatingPercent, which a reader would otherwise take over the new stars. */
+	bool has_rating;
+	int32_t rating;
+	bool has_rating_percent;
+	int32_t rating_percent;
+	/* As XMP writes dates: "YYYY-MM-DDThh:mm:ss". */
+	bool has_date_original;
+	dd_string date_original;
+	bool has_date_digitized;
+	dd_string date_digitized;
+	/* As XMP writes GPS coordinates: "DDD,MM,SSk" or "DDD,MM.mmk". Empty takes the coordinate and its reference out. */
+	bool has_gps_latitude;
+	dd_string gps_latitude;
+	bool has_gps_longitude;
+	dd_string gps_longitude;
+	/* The orientation, 1 to 8 as EXIF numbers them: a photo's EXIF orientation. A HEIF is turned as it shows - the
+	   picture libheif decodes, its images' rotations and mirrors applied - by writing them anew, and its EXIF takes the
+	   orientation they come to; a JPEG XL's codestream takes it, and its EXIF with it - in one made from a JPEG, only
+	   where the EXIF it gives that JPEG back with holds one to take it. */
+	bool has_orientation;
+	int32_t orientation;
+	bool has_city;
+	dd_string city;
+	bool has_state;
+	dd_string state;
+	bool has_country;
+	dd_string country;
+	bool has_credit;
+	dd_string credit;
+	bool has_source;
+	dd_string source;
+	/* What audio and video tags hold - ID3 frames, RIFF INFO - beside the packet. A photo keeps its comment in Windows'
+	   XPComment too, and in a UserComment its EXIF already holds; its title and description go to Windows' XPTitle and
+	   XPSubject. */
+	bool has_artist;
+	dd_string artist;
+	bool has_album;
+	dd_string album;
+	bool has_album_artist;
+	dd_string album_artist;
+	bool has_genre;
+	dd_string genre;
+	bool has_comment;
+	dd_string comment;
+	/* "3", or "3/12" with the total. */
+	bool has_track;
+	dd_string track;
+	bool has_disc;
+	dd_string disc;
+	bool has_copyright_url;
+	dd_string copyright_url;
+	/* A year alone, for a format that keeps a date; date_digitized takes its place when both are set. */
+	bool has_year;
+	int32_t year;
+} lf_legacy_edits;
 
-	// What to store.
-	struct metadata_update
-	{
-		metadata_update() = default;
+/* What to store. Input only, read during the planning call. */
+typedef struct lf_metadata_update
+{
+	/* The packet, serialized here in the form and place the container needs. Null leaves the file's XMP as it is. A
+	   packet whose status is a failure - rejected whole as it was parsed, or an edit that could not be made - is
+	   refused, and the plan's error says why, so a packet that lost what the file's held is never written over it. */
+	const lf_xmp_meta* xmp;
+	lf_legacy_edits legacy;
+	/* For a JPEG XL that keeps its XMP or EXIF in a Brotli-compressed box: a decompressor given here overrides
+	   libfiles' built-in bounded decoder, so the update reads the file as the scan read it. Null for the built-in
+	   decoder. */
+	const lf_brotli_decompressor* brotli;
+} lf_metadata_update;
 
-		// Only a packet, every other field left as it is.
-		metadata_update(const xmp::meta* packet) : xmp(packet) {}
+/* The file format a file's first bytes say: sixteen are enough; fewer match less. An ID3v2 tag reads as MPEG audio
+   whatever follows it: lf_plan_update and lf_read_packet go by lf_identify_file, which looks past it. */
+lf_file_format lf_detect_file_format(dd_view_u8 head);
 
-		// The packet, serialized here in the form and place the container needs. Null leaves the
-		// file's XMP as it is. A packet whose status() is a failure - rejected whole as it was parsed, or
-		// an edit that could not be made - is refused, and the plan's error says why, so a packet that lost
-		// what the file's held is never written over it.
-		const xmp::meta* xmp = nullptr;
-		legacy_edits legacy;
-		// For a JPEG XL that keeps its XMP or EXIF in a Brotli-compressed box: an explicitly supplied
-		// decompressor overrides libfiles' built-in bounded decoder, so the update reads the file as the
-		// scan read it. A callback that refuses the box makes an update that would change it fail.
-		brotli_decompressor brotli;
-	};
+bool lf_can_update(lf_file_format format);
 
-	// Sixteen bytes are enough; fewer match less. An ID3v2 tag reads as MPEG audio whatever follows it:
-	// plan_update and read_packet go by identify(reader&), which looks past it.
-	file_format detect_file_format(std::span<const std::uint8_t> head) noexcept;
+enum
+{
+	LF_PACKET_RESULT_MAGIC = 0x4C46504B, /* 'LFPK' */
+	LF_PACKET_RESULT_VERSION = 2
+};
 
-	bool can_update(file_format format) noexcept;
+/* The XMP packet a file holds, found where the update would write it and where the scans find it. readable is 0 when
+   the file's structure cannot be read, so its packet is unknown rather than absent. A JPEG XL container's packet is
+   read from its last 'xml ' box; when that box is Brotli-compressed the packet is read with the decompressor given, or
+   libfiles' bounded decoder when brotli is null. A bare JPEG XL codestream has no packet. A HEIF's is read from the XMP
+   item attached to its primary image. An AIFF's packet is read from its last APPL chunk signed "XMP ", and a FLAC's
+   from the ID3v2 tag some taggers put before it. A packed result: records of fixed-width integers and refs. */
+typedef struct lf_packet_result
+{
+	dd_block block;
+	dd_ref packet;
+	uint32_t readable;
+	uint32_t pad;
+} lf_packet_result;
 
-	// The XMP packet a file holds, found where the update would write it and where scan() and scan_media()
-	// find it. readable is false when the file's structure cannot be read, so its packet is unknown rather
-	// than absent. The file is identified as identify(reader&) identifies it.
-	//
-	// A JPEG XL container's packet is read from its last 'xml ' box. When that box is Brotli-compressed
-	// ('brob') the packet is read with the decompressor given; the no-argument overload uses libfiles'
-	// bounded decoder when LIBFILES_JXL is enabled. A bare JPEG XL codestream has no packet. A HEIF's is read
-	// from the XMP item - of type 'mime' and content type application/rdf+xml, or of the older type 'XMP' -
-	// attached to its primary image, as scan() finds it.
-	//
-	// Some formats libfiles reads but does not update have their packets read too: an AIFF's from its last
-	// APPL chunk signed "XMP ", and a FLAC's from the ID3v2 tag some taggers put before it, by the rule an
-	// MP3's is read by.
-	struct packet_reading
-	{
-		bool readable = false;
-		std::string packet;
-	};
+/* The packet of the file in source, packed into pack - the caller's buffer, or its allocator - and *out set to it;
+   freed with dd_block_free when pack's allocated says so. DD_TOO_SMALL, with pack's needed set, when the buffer is too
+   small and pack has no allocator. Working memory comes from scratch, or an arena over alloc when scratch is null.
+   brotli may be null. */
+dd_status lf_read_packet(const dd_file_reader* source, const lf_brotli_decompressor* brotli, const dd_allocator* alloc,
+                         dd_arena* scratch, dd_pack* pack, const lf_packet_result** out, dd_error* error);
 
-	packet_reading read_packet(reader& source);
-	packet_reading read_packet(reader& source, const brotli_decompressor& brotli);
+/* Plans an update of the file in source into *out, its replacements and their data in arena, where the plan lives. The
+   planner's own drafts are in scratch, or an arena over alloc when scratch is null, released before this returns. A
+   file that cannot be updated is no failure of the call's: out->error says why, and its status is returned.
+   DD_NO_MEMORY or DD_LIMIT when arena or scratch refuse. *out is written whatever the status. */
+dd_status lf_plan_update(const dd_file_reader* source, const lf_metadata_update* update, const dd_allocator* alloc,
+                         dd_arena* scratch, dd_arena* arena, lf_write_plan* out, dd_error* error);
 
-	// Never throws for a malformed file; the plan's error says why it cannot be updated.
-	write_plan plan_update(reader& source, const metadata_update& update);
+/* Applies a patchable plan to the file it was planned from, read through file and written through writer - the same
+   file. What the plan adds at the end is written and flushed first, as bytes nothing refers to yet; then the patches, a
+   step at a time, each step flushed before the next (a writer with no flush has nothing to make durable).
+   DD_INVALID_ARGUMENT for a plan that is not ok or not patchable; DD_CHANGED, with nothing written, where the file is
+   not the one the plan was made from - its size, or the digest of its head and the ranges the plan replaces; the
+   reader's or the writer's failure where a read, a write or a flush fails - the file as the steps written so far leave
+   it. Takes no memory: the file is checked through a buffer on the stack. */
+dd_status lf_write_in_place(const dd_file_reader* file, const dd_file_writer* writer, const lf_write_plan* plan,
+                            dd_error* error);
 
-	// Applies a patchable plan to the file it was planned from. What the plan adds at the end is written
-	// and flushed first, as bytes nothing refers to yet; then the patches, a step at a time, each step
-	// flushed before the next. The planner orders the steps so that an interruption at any point leaves
-	// a file that reads whole: what makes the appended bytes part of the file comes before what makes
-	// them the ones read. Fails with invalid_argument for a plan that is not ok() or not patchable(),
-	// changed where the file is no longer the size it was planned from, and write_failed where the stream
-	// refuses a write or a flush - the file as the steps written so far leave it.
-	result<void> write_in_place(writable_stream& file, const write_plan& plan);
+/* Writes the updated file to destination in one pass over the source, from offset 0, cuts the destination to the
+   result's size where it can be resized, and flushes it where it can be flushed. The destination must not be the
+   source. DD_INVALID_ARGUMENT for a plan that is not ok; DD_CHANGED, with nothing written, where the source is not the
+   one the plan was made from, and where it is found shorter as it is copied - a destination then partly written, the
+   caller's to discard; the reader's or the writer's failure where a read, a write, a resize or a flush fails. The
+   copy's buffer - up to 1 MiB, as much as scratch gives down to 4 KiB - comes from scratch, or an arena over alloc when
+   scratch is null. The source is never touched. */
+dd_status lf_write_updated(const dd_file_reader* source, const lf_write_plan* plan, const dd_allocator* alloc,
+                           dd_arena* scratch, const dd_file_writer* destination, dd_error* error);
 
-	// Writes the updated file to destination in one pass over the source, from offset 0, cuts the
-	// destination to the result's size and flushes it. The destination must not be the source. Fails with
-	// invalid_argument for a plan that is not ok(), changed where the source is no longer the size it was
-	// planned from, read_failed where it cannot be read, and write_failed where the destination refuses a
-	// write, a resize or a flush; the source is never touched, and a failed destination is the caller's to
-	// discard.
-	result<void> write_updated(reader& source, const write_plan& plan, writable_stream& destination);
+#ifdef __cplusplus
 }
+#endif
+
+#endif

@@ -1,8 +1,8 @@
 # libjpeg-turbo for libfiles' JPEG decoder and for its consumers, fetched as the release archive at
-# its SHA-256 (cmake/dd-dependencies.json) and built by this recipe. The source lists, the x86 SIMD
-# wiring and the configuration headers in cmake/libjpeg-turbo/ are Diffractor's, which shipped them; the
-# Neon wiring and cmake/libjpeg-turbo/arm/ are libfiles', after upstream's build for ARM64. The fetched
-# tree is upstream's own, unmodified. CMakeLists.txt includes this when LIBFILES_JPEG is on.
+# its SHA-256 (cmake/dd-dependencies.json) and built by this recipe, with the source lists and the x86
+# SIMD and Neon wiring here and the configuration headers in cmake/libjpeg-turbo/ - those in arm/ after
+# upstream's build for ARM64. The fetched tree is upstream's own, unmodified. CMakeLists.txt includes
+# this when LIBFILES_JPEG is on.
 #
 # The configuration headers are reached by a quoted include from jpeglib.h. The fetched tree holds
 # none, so the quoted search falls through to the include path, where this recipe puts libfiles' own.
@@ -124,7 +124,7 @@ add_library(libfiles-jpeg STATIC
 )
 add_library(libfiles::jpeg ALIAS libfiles-jpeg)
 
-target_include_directories(libfiles-jpeg PUBLIC "${_lf_jpeg_src}" "${_lf_jpeg_config}" "${CMAKE_CURRENT_LIST_DIR}/libjpeg-turbo")
+target_include_directories(libfiles-jpeg SYSTEM PUBLIC "${_lf_jpeg_src}" "${_lf_jpeg_config}" "${CMAKE_CURRENT_LIST_DIR}/libjpeg-turbo")
 target_include_directories(libfiles-jpeg PRIVATE "${_lf_jpeg_simd}" "${_lf_jpeg_simd}/${_lf_jpeg_simd_dir}")
 
 if(_lf_jpeg_simd_dir STREQUAL "arm")

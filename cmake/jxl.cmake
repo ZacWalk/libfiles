@@ -2,14 +2,12 @@
 # for its consumers, with Highway, Brotli and skcms beside it: libjxl and Highway fetched as release
 # archives at their SHA-256s (cmake/dd-dependencies.json) and built by this recipe as libfiles::jxl and
 # libfiles::highway. The source lists and the headers libjxl's own build generates, in cmake/jxl/include/,
-# are Diffractor's, which shipped them - less libjxl's extras, its tools' image readers and writers, which
-# nothing links. The fetched trees are upstream's own, unmodified. CMakeLists.txt includes this when
-# LIBFILES_JXL is on.
+# are kept here - less libjxl's extras, its tools' image readers and writers, which nothing links. The
+# fetched trees are upstream's own, unmodified. CMakeLists.txt includes this when LIBFILES_JXL is on.
 #
-# Diffractor built them unoptimised under MSVC for years, for a miscompile that decoded a JPEG XL to an
-# empty image. With libjxl 0.12.0, Highway 1.4.0 and MSVC 14.51 it does not happen - under Diffractor's
-# own release flags, /O2 /Oy /GL, its JPEG XL record holds - so they are optimised like the rest, and
-# decode some fifty times faster.
+# They are optimised like the rest, and decode some fifty times faster than unoptimised. An MSVC miscompile
+# that decodes a JPEG XL to an empty image does not occur with libjxl 0.13.0, Highway 1.4.0 and MSVC 14.52:
+# the release tests' JPEG XL decodes (tests/jxl_decode_tests.c) check it.
 
 include_guard(GLOBAL)
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/dependencies.cmake")
@@ -39,7 +37,7 @@ list(TRANSFORM _lf_highway_sources PREPEND "${_lf_highway_src}/")
 add_library(libfiles-highway STATIC ${_lf_highway_sources})
 add_library(libfiles::highway ALIAS libfiles-highway)
 
-target_include_directories(libfiles-highway PUBLIC "${_lf_highway_src}")
+target_include_directories(libfiles-highway SYSTEM PUBLIC "${_lf_highway_src}")
 
 if(WIN32)
     target_compile_definitions(libfiles-highway PRIVATE UNICODE _UNICODE)
@@ -106,8 +104,9 @@ list(TRANSFORM _lf_jxl_sources PREPEND "${_lf_jxl_src}/")
 add_library(libfiles-jxl STATIC ${_lf_jxl_sources})
 add_library(libfiles::jxl ALIAS libfiles-jxl)
 
-# Its public headers, those its build generates, and the root its own sources include from.
-target_include_directories(libfiles-jxl PUBLIC "${_lf_jxl_src}/lib/include" "${CMAKE_CURRENT_LIST_DIR}/jxl/include")
+# Its public headers, those its build generates, and the root its own sources include from; consumers see the public ones as system
+# headers, as every codec's, since jxl/cms.h declares a function without a prototype.
+target_include_directories(libfiles-jxl SYSTEM PUBLIC "${_lf_jxl_src}/lib/include" "${CMAKE_CURRENT_LIST_DIR}/jxl/include")
 target_include_directories(libfiles-jxl PRIVATE "${_lf_jxl_src}")
 target_link_libraries(libfiles-jxl PUBLIC libfiles::highway libfiles::brotli libfiles::skcms)
 
@@ -121,3 +120,10 @@ target_compile_features(libfiles-jxl PUBLIC cxx_std_17)
 set_target_properties(libfiles-jxl PROPERTIES POSITION_INDEPENDENT_CODE ON)
 # Upstream is not warning-clean, and it is not libfiles' to fix.
 target_compile_options(libfiles-jxl PRIVATE -w)
+
+# Upstream reads a bool it never wrote: OutputEncodingInfo's all_default_opsin is set only for XYB-encoded images, and copying
+# the struct of a modular image loads it, which UBSan's bool check reports. Only XYB images read the field, behind xyb_encoded,
+# so the value never reaches a result. The GCC sanitizer build leaves that one check out of libjxl alone; libfiles keeps them all.
+if(LIBFILES_SANITIZE AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(libfiles-jxl PRIVATE -fno-sanitize=bool)
+endif()

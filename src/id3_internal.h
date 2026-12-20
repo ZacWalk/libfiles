@@ -7,209 +7,233 @@
 // cannot take, and the rule for which frame holds a file's XMP packet - shared by the media scan, which
 // reads the frames, read_packet, which reads the packet, and the MP3 writer, which keeps the frames.
 
-#pragma once
+#ifndef LF_ID3_INTERNAL_H
+#define LF_ID3_INTERNAL_H
 
-#include "libfiles/reader.h"
-#include "libfiles/stream.h"
+#include "lf_base.h"
+#include "lf_file.h"
 
-#include <algorithm>
-#include <cstddef>
-#include <cstdint>
-#include <optional>
-#include <span>
-#include <string_view>
-#include <vector>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
-namespace libfiles::detail
+#ifdef __cplusplus
+extern "C"
 {
-	inline constexpr std::uint64_t id3_header_size = 10;
+#endif
 
-	// The most a tag reader holds of one frame - room for a 16 MiB picture and the fields before it - and
-	// the most frames one tag is read for: far past any tagger's, and short of what a crafted tag could make
-	// a reader hold.
-	inline constexpr std::size_t id3_max_frame = (16u << 20) + (64u << 10);
-	inline constexpr std::size_t id3_max_frames = 65536;
+enum
+{
+	LF_ID3_HEADER_SIZE = 10
+};
 
-	// Seven bits a byte, most significant first.
-	std::uint32_t id3_syncsafe(const std::uint8_t* p) noexcept;
+/* The most a tag reader holds of one frame - room for a 16 MiB picture and the fields before it - and the most frames
+   one tag is read for: far past any tagger's, and short of what a crafted tag could make a reader hold. */
+enum
+{
+	LF_ID3_MAX_FRAME = ((16u << 20) + (64u << 10)),
+	LF_ID3_MAX_FRAMES = 65536
+};
 
-	struct id3_header
-	{
-		// The major version: 2, 3 or 4 for ID3v2.2, 2.3 and 2.4.
-		int version = 0;
-		std::uint8_t revision = 0;
-		std::uint8_t flags = 0;
-		// What follows the header up to any footer: the extended header, the frames and the padding.
-		std::uint64_t size = 0;
-		// False when a byte of the size has its high bit set, which a syncsafe size never has: damage.
-		bool size_syncsafe = false;
+/* The faults a walk finds. */
+static const char LF_ID3_DAMAGED_EXTENDED_HEADER[] = "the ID3 tag's extended header is damaged";
+static const char LF_ID3_FRAME_OVERRAN[] = "an ID3 frame runs past the end of its tag";
 
-		// A version libfiles reads and writes: 2.2, 2.3 or 2.4, its revision not 0xFF.
-		bool known_version() const noexcept { return version >= 2 && version <= 4 && revision != 0xFF; }
-		// ID3v2.2 and 2.3 unsynchronise the whole tag after its header; ID3v2.4 each frame.
-		bool unsynchronised() const noexcept { return (flags & 0x80) != 0; }
-		bool extended() const noexcept { return version >= 3 && (flags & 0x40) != 0; }
-		// ID3v2.2's compression, for which no scheme was ever defined: such a tag cannot be read.
-		bool compressed() const noexcept { return version == 2 && (flags & 0x40) != 0; }
-		bool has_footer() const noexcept { return version == 4 && (flags & 0x10) != 0; }
-		// Where the frames and padding end, from the start of the tag.
-		std::uint64_t end() const noexcept { return id3_header_size + size; }
-		// What the whole tag takes, its footer included.
-		std::uint64_t total() const noexcept { return end() + (has_footer() ? id3_header_size : 0); }
-	};
+/* Seven bits a byte, most significant first. */
+uint32_t lf_id3_syncsafe(const uint8_t* p);
 
-	// The header in the first ten bytes; nothing when they do not begin "ID3".
-	std::optional<id3_header> parse_id3_header(std::span<const std::uint8_t> bytes) noexcept;
+typedef struct lf_id3_header
+{
+	/* The major version: 2, 3 or 4 for ID3v2.2, 2.3 and 2.4. */
+	uint32_t version;
+	uint8_t revision;
+	uint8_t flags;
+	/* What follows the header up to any footer: the extended header, the frames and the padding. */
+	uint64_t size;
+	/* False when a byte of the size has its high bit set, which a syncsafe size never has: damage. */
+	bool size_syncsafe;
+} lf_id3_header;
 
-	// What an ID3v2 tag at the start of a file's first bytes takes, footer included, as identify() reads it:
-	// a version from 2 to 4 and a syncsafe size; 0 when there is none.
-	std::uint64_t leading_id3_size(std::span<const std::uint8_t> head) noexcept;
-
-	// Where the frames begin in [begin, end) of what r reads, after the extended header when the tag has
-	// one; nothing when the extended header's size is damaged.
-	std::optional<std::uint64_t> id3_frames_begin(reader& r, const id3_header& header, std::uint64_t begin,
-	                                              std::uint64_t end);
-
-	struct id3_frame
-	{
-		// Four characters, or three in ID3v2.2.
-		char id[4] = {};
-		std::size_t id_length = 4;
-		// Where the frame's header lies in what the walk reads, and the size of its body as stored there.
-		std::uint64_t offset = 0;
-		std::size_t header_size = 10;
-		std::uint64_t size = 0;
-		// ID3v2.3 and 2.4's status and format flags, the format flags in the low byte. ID3v2.2 has none.
-		std::uint16_t flags = 0;
-
-		std::string_view name() const noexcept { return {id, id_length}; }
-		std::uint64_t body() const noexcept { return offset + header_size; }
-	};
-
-	// How an ID3v2.4 tag's frame sizes are written: syncsafe as the standard has them - though a size
-	// with a high bit set can only be a plain number - or all as plain numbers, as iTunes wrote some.
-	enum class id3_sizes : std::uint8_t
-	{
-		standard,
-		plain,
-	};
-
-	// The frames of a tag, front to back, in [begin, end) of what r reads.
-	class id3_frame_walker
-	{
-	public:
-		id3_frame_walker(reader& r, int version, std::uint64_t begin, std::uint64_t end,
-		                 id3_sizes sizes = id3_sizes::standard) noexcept;
-
-		// The next frame; nothing at the padding or the end, at bytes that are not a frame's header, or at
-		// a frame that claims more than the tag has left. Throws read_error when r cannot supply a header.
-		std::optional<id3_frame> next();
-
-		// The walk ended at a frame that runs past the end of the tag.
-		bool overran() const noexcept { return _overran; }
-		// The walk ended at bytes that are neither a frame, the padding nor the end.
-		bool stray() const noexcept { return _stray; }
-
-	private:
-		reader& _r;
-		int _version;
-		std::uint64_t _position;
-		std::uint64_t _end;
-		id3_sizes _sizes;
-		bool _overran = false;
-		bool _stray = false;
-	};
-
-	// Whether reading every ID3v2.4 frame size of the tag at offset as a plain number walks its frames to
-	// their end.
-	bool id3_walks_with_plain_sizes(reader& r, std::uint64_t offset, const id3_header& tag);
-
-	// The one rule for when a tag's frames are walked again with plain sizes: iTunes wrote ID3v2.4 tags with
-	// ID3v2.3's plain sizes, which read as syncsafe send the walk astray. Every reader of a tag - the scan,
-	// read_packet and the writer - asks this after a standard walk, so all of them see the same frames.
-	bool id3_retry_with_plain_sizes(reader& r, std::uint64_t offset, const id3_header& tag, bool standard_walk_damaged);
-
-	// Why the tag at offset cannot be updated, or read for its packet, before its frames are walked: an
-	// unknown version, a damaged size, ID3v2.2's compression, or a tag that runs past the end of the file.
-	// Null when there is no such fault.
-	const char* id3_fault(const id3_header& tag, std::uint64_t offset, std::uint64_t file_size);
-
-	// The faults a walk finds.
-	inline constexpr const char* id3_damaged_extended_header = "the ID3 tag's extended header is damaged";
-	inline constexpr const char* id3_frame_overran = "an ID3 frame runs past the end of its tag";
-
-	// The bytes after an ID3v2.2 or 2.3 tag's header with the tag's unsynchronisation undone - each zero
-	// that follows an 0xFF dropped - read on demand, so that a large picture is never held whole.
-	class id3_resynchronised final : public stream
-	{
-	public:
-		id3_resynchronised(reader& file, std::uint64_t begin, std::uint64_t end);
-
-		std::uint64_t size() override { return _size; }
-		std::size_t read(std::uint64_t offset, void* data, std::size_t size) override;
-
-	private:
-		static constexpr std::uint64_t block = 64 * 1024;
-
-		// Where a block of the tag starts in the file, how many bytes are kept before it, and whether the
-		// byte before it is an 0xFF, whose zero the block would begin with.
-		struct block_mark
-		{
-			std::uint64_t at = 0;
-			std::uint64_t kept = 0;
-			bool after_ff = false;
-		};
-
-		std::size_t chunk(const std::uint64_t at) const { return static_cast<std::size_t>(std::min(block, _end - at)); }
-
-		reader& _file;
-		std::uint64_t _end;
-		std::uint64_t _size = 0;
-		std::vector<block_mark> _marks;
-	};
-
-	// Drops the zero unsynchronisation put after each 0xFF of an ID3v2.4 frame.
-	void id3_resynchronise(std::vector<std::uint8_t>& bytes);
-
-	// How a frame's data is stored behind its header.
-	struct id3_frame_layout
-	{
-		// The bytes before the data: a group, an encryption method and a data length.
-		std::uint64_t prefix = 0;
-		bool unsynchronised = false;
-		bool compressed = false;
-		bool encrypted = false;
-
-		bool plain() const noexcept { return !unsynchronised && !compressed && !encrypted; }
-	};
-
-	id3_frame_layout id3_layout_of(const id3_header& tag, const id3_frame& f) noexcept;
-
-	// A frame's data with its unsynchronisation and compression undone and the bytes before it dropped;
-	// nothing when it is encrypted, damaged, or more than max_size before or after inflating.
-	std::optional<std::vector<std::uint8_t>> id3_frame_data(reader& source, const id3_frame& f,
-	                                                        const id3_frame_layout& l, std::size_t max_size);
-
-	// What follows the owner in a PRIV frame's data when the owner, NUL-terminated, is the one named.
-	std::optional<std::span<const std::uint8_t>> id3_owned_payload(std::span<const std::uint8_t> data,
-	                                                               std::string_view owner);
-
-	// A PRIV frame's packet when its owner is "XMP", trailing NULs removed: the toolkit's place for one.
-	std::optional<std::vector<std::uint8_t>> id3_xmp_payload(std::span<const std::uint8_t> data);
-
-	// PRIV, or PRV, the MP3 writer's name for a packet frame in ID3v2.2, which defined none.
-	bool is_id3_private_frame(std::string_view id) noexcept;
-
-	struct id3_packet_reading
-	{
-		// False when the tag is damaged so that its packet is unknown rather than absent.
-		bool readable = true;
-		std::vector<std::uint8_t> packet;
-	};
-
-	// The XMP packet of the ID3v2 tag at offset, by the rule the scan, read_packet and the writer share: the
-	// first PRIV frame owned by "XMP" whose data decodes, of a tag walked as id3_retry_with_plain_sizes
-	// says. A tag with an id3_fault, a damaged extended header or a frame that runs past its end has none
-	// readable. No tag there reads as a readable tag with no packet.
-	id3_packet_reading id3_packet(reader& r, std::uint64_t offset);
+/* A version libfiles reads and writes: 2.2, 2.3 or 2.4, its revision not 0xFF. */
+static inline bool lf_id3_known_version(const lf_id3_header* h)
+{
+	return h->version >= 2 && h->version <= 4 && h->revision != 0xFF;
 }
+
+/* ID3v2.2 and 2.3 unsynchronise the whole tag after its header; ID3v2.4 each frame. */
+static inline bool lf_id3_unsynchronised(const lf_id3_header* h)
+{
+	return (h->flags & 0x80) != 0;
+}
+
+static inline bool lf_id3_extended(const lf_id3_header* h)
+{
+	return h->version >= 3 && (h->flags & 0x40) != 0;
+}
+
+/* ID3v2.2's compression, for which no scheme was ever defined: such a tag cannot be read. */
+static inline bool lf_id3_compressed(const lf_id3_header* h)
+{
+	return h->version == 2 && (h->flags & 0x40) != 0;
+}
+
+static inline bool lf_id3_has_footer(const lf_id3_header* h)
+{
+	return h->version == 4 && (h->flags & 0x10) != 0;
+}
+
+/* Where the frames and padding end, from the start of the tag. */
+static inline uint64_t lf_id3_end(const lf_id3_header* h)
+{
+	return LF_ID3_HEADER_SIZE + h->size;
+}
+
+/* What the whole tag takes, its footer included. */
+static inline uint64_t lf_id3_total(const lf_id3_header* h)
+{
+	return lf_id3_end(h) + (lf_id3_has_footer(h) ? LF_ID3_HEADER_SIZE : 0);
+}
+
+/* The header in the first ten bytes. False when they do not begin "ID3". */
+bool lf_id3_parse_header(dd_view_u8 bytes, lf_id3_header* out);
+
+/* What an ID3v2 tag at the start of a file's first bytes takes, footer included, as lf_identify reads it: a version
+   from 2 to 4 and a syncsafe size; 0 when there is none. */
+uint64_t lf_leading_id3_size(dd_view_u8 head);
+
+/* Where the frames begin in [begin, end) of the file, after the extended header when the tag has one. False when the
+   extended header's size is damaged, or the file cannot be read. */
+bool lf_id3_frames_begin(lf_file* f, const lf_id3_header* header, uint64_t begin, uint64_t end, uint64_t* out);
+
+typedef struct lf_id3_frame
+{
+	/* Four characters, or three in ID3v2.2. */
+	char id[4];
+	size_t id_length;
+	/* Where the frame's header lies in what the walk reads, and the size of its body as stored there. */
+	uint64_t offset;
+	size_t header_size;
+	uint64_t size;
+	/* ID3v2.3 and 2.4's status and format flags, the format flags in the low byte. ID3v2.2 has none. */
+	uint16_t flags;
+} lf_id3_frame;
+
+static inline uint64_t lf_id3_frame_body(const lf_id3_frame* f)
+{
+	return f->offset + f->header_size;
+}
+
+/* How an ID3v2.4 tag's frame sizes are written: syncsafe as the standard has them - though a size with a high bit set
+   can only be a plain number - or all as plain numbers, as iTunes wrote some. */
+typedef enum lf_id3_sizes
+{
+	LF_ID3_SIZES_STANDARD,
+	LF_ID3_SIZES_PLAIN,
+} lf_id3_sizes;
+
+/* The frames of a tag, front to back, in [begin, end) of the file. */
+typedef struct lf_id3_frame_walker
+{
+	lf_file* file;
+	uint32_t version;
+	uint64_t position;
+	uint64_t end;
+	lf_id3_sizes sizes;
+	/* The walk ended at a frame that runs past the end of the tag. */
+	bool overran;
+	/* The walk ended at bytes that are neither a frame, the padding nor the end. */
+	bool stray;
+} lf_id3_frame_walker;
+
+void lf_id3_walker_init(lf_id3_frame_walker* walker, lf_file* file, uint32_t version, uint64_t begin, uint64_t end,
+                        lf_id3_sizes sizes);
+
+/* The next frame into out. False at the padding or the end, at bytes that are not a frame's header, or at a frame that
+   claims more than the tag has left; a file read that fails leaves the file failed, which the caller checks. */
+bool lf_id3_walker_next(lf_id3_frame_walker* walker, lf_id3_frame* out);
+
+/* Whether reading every ID3v2.4 frame size of the tag at offset as a plain number walks its frames to their end. */
+bool lf_id3_walks_with_plain_sizes(lf_file* f, uint64_t offset, const lf_id3_header* tag);
+
+/* The one rule for when a tag's frames are walked again with plain sizes: iTunes wrote ID3v2.4 tags with ID3v2.3's
+   plain sizes, which read as syncsafe send the walk astray. Every reader of a tag - the scan, read_packet and the
+   writer - asks this after a standard walk, so all of them see the same frames. */
+bool lf_id3_retry_with_plain_sizes(lf_file* f, uint64_t offset, const lf_id3_header* tag, bool standard_walk_damaged);
+
+/* Why the tag at offset cannot be updated, or read for its packet, before its frames are walked: an unknown version, a
+   damaged size, ID3v2.2's compression, or a tag that runs past the end of the file. Null when there is no such
+   fault. */
+const char* lf_id3_fault(const lf_id3_header* tag, uint64_t offset, uint64_t file_size);
+
+/* The bytes after an ID3v2.2 or 2.3 tag's header with the tag's unsynchronisation undone - each zero that follows an
+   0xFF dropped - read on demand, so that a large picture is never held whole. The reader is a table over the file; it
+   is made in arena, which holds its marks. */
+typedef struct lf_id3_resynchronised
+{
+	dd_file_reader reader;
+	lf_file* file;
+	uint64_t end;
+	uint64_t size;
+	/* Where each block of the tag starts in the file, how many bytes are kept before it, and whether the byte before it
+	   is an 0xFF. */
+	struct lf_id3_block_mark* marks;
+	size_t mark_count;
+} lf_id3_resynchronised;
+
+/* Makes the reader over [begin, end) of the file. False when the arena refuses or the file cannot be read. */
+bool lf_id3_resynchronised_init(lf_id3_resynchronised* s, lf_file* file, uint64_t begin, uint64_t end, dd_arena* arena);
+
+/* Drops the zero unsynchronisation put after each 0xFF of an ID3v2.4 frame, in place; returns the new length. */
+size_t lf_id3_resynchronise(dd_slice_u8 bytes);
+
+/* How a frame's data is stored behind its header. */
+typedef struct lf_id3_frame_layout
+{
+	/* The bytes before the data: a group, an encryption method and a data length. */
+	uint64_t prefix;
+	bool unsynchronised;
+	bool compressed;
+	bool encrypted;
+} lf_id3_frame_layout;
+
+static inline bool lf_id3_layout_plain(const lf_id3_frame_layout* l)
+{
+	return !l->unsynchronised && !l->compressed && !l->encrypted;
+}
+
+lf_id3_frame_layout lf_id3_layout_of(const lf_id3_header* tag, const lf_id3_frame* f);
+
+/* A frame's data with its unsynchronisation and compression undone and the bytes before it dropped, in arena; false
+   when it is encrypted, damaged, or more than max_size before or after inflating. */
+bool lf_id3_frame_data(lf_file* source, const lf_id3_frame* f, const lf_id3_frame_layout* l, size_t max_size,
+                       dd_arena* arena, dd_view_u8* out);
+
+/* What follows the owner in a PRIV frame's data when the owner, NUL-terminated, is the one named. */
+bool lf_id3_owned_payload(dd_view_u8 data, dd_string owner, dd_view_u8* out);
+
+/* A PRIV frame's packet when its owner is "XMP", trailing NULs removed: the toolkit's place for one. A view into
+   data. */
+bool lf_id3_xmp_payload(dd_view_u8 data, dd_view_u8* out);
+
+/* PRIV, or PRV, the MP3 writer's name for a packet frame in ID3v2.2, which defined none. */
+bool lf_is_id3_private_frame(const char* id, size_t id_length);
+
+typedef struct lf_id3_packet_reading
+{
+	/* False when the tag is damaged so that its packet is unknown rather than absent. */
+	bool readable;
+	/* Copied into the arena the reading was made in. */
+	dd_view_u8 packet;
+} lf_id3_packet_reading;
+
+/* The XMP packet of the ID3v2 tag at offset, by the rule the scan, read_packet and the writer share: the first PRIV
+   frame owned by "XMP" whose data decodes, of a tag walked as lf_id3_retry_with_plain_sizes says. A tag with an id3
+   fault, a damaged extended header or a frame that runs past its end has none readable. No tag there reads as a
+   readable tag with no packet. */
+dd_status lf_id3_packet(lf_file* f, uint64_t offset, dd_arena* arena, lf_id3_packet_reading* out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

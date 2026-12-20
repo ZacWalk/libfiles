@@ -51,3 +51,32 @@ jobs:
             build/**/Testing/Temporary/*.log
           if-no-files-found: warn
           retention-days: 7
+
+  sanitizer:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y g++ cmake ninja-build nasm
+      - name: Build and test with ASan (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\dd.ps1 asan --timeout 300
+      - name: Build and test with ASan and UBSan (Linux)
+        if: runner.os == 'Linux'
+        run: ./dd asan --timeout 300
+      - name: Upload failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: libfiles-${{ runner.os }}-sanitizer-diagnostics
+          path: build/**/asan/Testing/Temporary/*.log
+          if-no-files-found: warn
+          retention-days: 7

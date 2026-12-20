@@ -2,249 +2,345 @@
 // Copyright 2026  Zac Walker
 // SPDX-License-Identifier: MPL-2.0
 
-// Purpose: The XMP data model - parse, query, edit, iterate and serialize XMP packets. It behaves
-// as Adobe's XMP Toolkit (XMPCore) does for the surface image and media applications use: the same
-// recovery from malformed packets, the same alias table, the same touch-ups of legacy forms, and
-// the same rules for localized text and arrays. Where the toolkit throws, this answers: a query or an
-// edit is false, the reason kept in the packet's status(), and serialize says why in its result.
-// Nothing here throws, but for allocation failure.
+// Purpose: The XMP data model - parse, query, edit, iterate and serialize XMP packets. It behaves as Adobe's XMP
+// Toolkit (XMPCore) does for the surface image and media applications use: the same recovery from malformed packets,
+// the same alias table, the same touch-ups of legacy forms, and the same rules for localized text and arrays. Where the
+// toolkit throws, this answers: a query or an edit is false, the reason kept in the packet's status, and serialize says
+// why in its status. Nothing here aborts: memory the packet's allocator refuses fails the call, with DD_NO_MEMORY kept
+// in the packet's status.
 //
-// Threads: a meta is one packet, used by one thread at a time - its queries too, which keep a failure in
-// its status; different packets are used on different threads at once. The namespace table they share is
-// safe from any thread.
+// An lf_xmp_meta is an INSTANCE: made with lf_xmp_meta_create from the caller's allocator, which its nodes, strings and
+// namespaces grow through, and freed whole with lf_xmp_meta_destroy. The strings a query gives point into the packet,
+// and stay valid until the packet is next changed, parsed or destroyed. A listing (lf_xmp_list_properties) and
+// serialized text (lf_xmp_serialize) are results: one block each, packed through the caller's dd_pack.
+//
+// Namespaces: each packet keeps its own table - the toolkit's standard namespaces, which every packet knows under their
+// usual prefixes, and those registered on it or met in a packet it parsed - so packets share no state and nothing in
+// libfiles changes behind a caller's back.
+//
+// Threads: a packet is used by one thread at a time - its queries too, which keep a failure in its status; different
+// packets are used on different threads at once.
 
-#pragma once
+#ifndef LF_XMP_H
+#define LF_XMP_H
 
+#include "libfiles/base.h"
 #include "libfiles/result.h"
 
-#include <cstdint>
-#include <memory>
-#include <string>
-#include <string_view>
-#include <vector>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
-namespace libfiles::xmp
+#ifdef __cplusplus
+extern "C"
 {
-	// Namespace URIs. Each of these is registered with its conventional prefix before any packet is
-	// parsed, so a packet that spells a known URI with another prefix still reads under the usual one.
-	namespace ns
-	{
-		inline constexpr std::string_view xml = "http://www.w3.org/XML/1998/namespace";
-		inline constexpr std::string_view rdf = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
-		inline constexpr std::string_view x = "adobe:ns:meta/";
-		inline constexpr std::string_view dc = "http://purl.org/dc/elements/1.1/";
-		inline constexpr std::string_view xmp = "http://ns.adobe.com/xap/1.0/";
-		inline constexpr std::string_view xmp_rights = "http://ns.adobe.com/xap/1.0/rights/";
-		inline constexpr std::string_view xmp_mm = "http://ns.adobe.com/xap/1.0/mm/";
-		inline constexpr std::string_view xmp_bj = "http://ns.adobe.com/xap/1.0/bj/";
-		inline constexpr std::string_view xmp_note = "http://ns.adobe.com/xmp/note/";
-		inline constexpr std::string_view xmp_text = "http://ns.adobe.com/xap/1.0/t/";
-		inline constexpr std::string_view xmp_paged_file = "http://ns.adobe.com/xap/1.0/t/pg/";
-		inline constexpr std::string_view xmp_graphics = "http://ns.adobe.com/xap/1.0/g/";
-		inline constexpr std::string_view xmp_image = "http://ns.adobe.com/xap/1.0/g/img/";
-		inline constexpr std::string_view xmp_font = "http://ns.adobe.com/xap/1.0/sType/Font#";
-		inline constexpr std::string_view xmp_dimensions = "http://ns.adobe.com/xap/1.0/sType/Dimensions#";
-		inline constexpr std::string_view xmp_resource_event = "http://ns.adobe.com/xap/1.0/sType/ResourceEvent#";
-		inline constexpr std::string_view xmp_resource_ref = "http://ns.adobe.com/xap/1.0/sType/ResourceRef#";
-		inline constexpr std::string_view xmp_version = "http://ns.adobe.com/xap/1.0/sType/Version#";
-		inline constexpr std::string_view xmp_job = "http://ns.adobe.com/xap/1.0/sType/Job#";
-		inline constexpr std::string_view xmp_manifest_item = "http://ns.adobe.com/xap/1.0/sType/ManifestItem#";
-		inline constexpr std::string_view xmp_identifier_qual = "http://ns.adobe.com/xmp/Identifier/qual/1.0/";
-		inline constexpr std::string_view pdf = "http://ns.adobe.com/pdf/1.3/";
-		inline constexpr std::string_view pdfx = "http://ns.adobe.com/pdfx/1.3/";
-		inline constexpr std::string_view pdfx_id = "http://www.npes.org/pdfx/ns/id/";
-		inline constexpr std::string_view pdfa_schema = "http://www.aiim.org/pdfa/ns/schema#";
-		inline constexpr std::string_view pdfa_property = "http://www.aiim.org/pdfa/ns/property#";
-		inline constexpr std::string_view pdfa_type = "http://www.aiim.org/pdfa/ns/type#";
-		inline constexpr std::string_view pdfa_field = "http://www.aiim.org/pdfa/ns/field#";
-		inline constexpr std::string_view pdfa_id = "http://www.aiim.org/pdfa/ns/id/";
-		inline constexpr std::string_view pdfa_extension = "http://www.aiim.org/pdfa/ns/extension/";
-		inline constexpr std::string_view photoshop = "http://ns.adobe.com/photoshop/1.0/";
-		inline constexpr std::string_view ps_album = "http://ns.adobe.com/album/1.0/";
-		inline constexpr std::string_view exif = "http://ns.adobe.com/exif/1.0/";
-		inline constexpr std::string_view exif_aux = "http://ns.adobe.com/exif/1.0/aux/";
-		inline constexpr std::string_view exif_ex = "http://cipa.jp/exif/1.0/";
-		inline constexpr std::string_view tiff = "http://ns.adobe.com/tiff/1.0/";
-		inline constexpr std::string_view png = "http://ns.adobe.com/png/1.0/";
-		inline constexpr std::string_view jpeg = "http://ns.adobe.com/jpeg/1.0/";
-		inline constexpr std::string_view jp2k = "http://ns.adobe.com/jp2k/1.0/";
-		inline constexpr std::string_view camera_raw = "http://ns.adobe.com/camera-raw-settings/1.0/";
-		inline constexpr std::string_view dm = "http://ns.adobe.com/xmp/1.0/DynamicMedia/";
-		inline constexpr std::string_view script = "http://ns.adobe.com/xmp/1.0/Script/";
-		inline constexpr std::string_view asf = "http://ns.adobe.com/asf/1.0/";
-		inline constexpr std::string_view wav = "http://ns.adobe.com/xmp/wav/1.0/";
-		inline constexpr std::string_view bwf = "http://ns.adobe.com/bwf/bext/1.0/";
-		inline constexpr std::string_view aes_cart = "http://ns.adobe.com/aes/cart/";
-		inline constexpr std::string_view riff_info = "http://ns.adobe.com/riff/info/";
-		inline constexpr std::string_view ixml = "http://ns.adobe.com/ixml/1.0/";
-		inline constexpr std::string_view stock_photo = "http://ns.adobe.com/StockPhoto/1.0/";
-		inline constexpr std::string_view creator_atom = "http://ns.adobe.com/creatorAtom/1.0/";
-		inline constexpr std::string_view iptc_core = "http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/";
-		inline constexpr std::string_view iptc_ext = "http://iptc.org/std/Iptc4xmpExt/2008-02-29/";
-		inline constexpr std::string_view dicom = "http://ns.adobe.com/DICOM/";
-		inline constexpr std::string_view plus = "http://ns.useplus.org/ldf/xmp/1.0/";
-		inline constexpr std::string_view ix = "http://ns.adobe.com/iX/1.0/";
-		inline constexpr std::string_view microsoft_photo = "http://ns.microsoft.com/photo/1.0/";
-		// Google's photo sphere schema, which phones' panorama modes and most stitchers write.
-		inline constexpr std::string_view gpano = "http://ns.google.com/photos/1.0/panorama/";
-	}
+#endif
 
-	// Option bits describing a node. The values are those of the XMP Toolkit, so code written
-	// against it reads naturally.
-	using option_bits = std::uint32_t;
+/* The standard namespaces' URIs. Every packet knows each under its conventional prefix, so a packet that spells a known
+   URI with another prefix still reads under the usual one. */
+static const dd_string LF_XMP_NS_XML = DD_STR("http://www.w3.org/XML/1998/namespace");
+static const dd_string LF_XMP_NS_RDF = DD_STR("http://www.w3.org/1999/02/22-rdf-syntax-ns#");
+static const dd_string LF_XMP_NS_X = DD_STR("adobe:ns:meta/");
+static const dd_string LF_XMP_NS_DC = DD_STR("http://purl.org/dc/elements/1.1/");
+static const dd_string LF_XMP_NS_XMP = DD_STR("http://ns.adobe.com/xap/1.0/");
+static const dd_string LF_XMP_NS_XMP_RIGHTS = DD_STR("http://ns.adobe.com/xap/1.0/rights/");
+static const dd_string LF_XMP_NS_XMP_MM = DD_STR("http://ns.adobe.com/xap/1.0/mm/");
+static const dd_string LF_XMP_NS_XMP_BJ = DD_STR("http://ns.adobe.com/xap/1.0/bj/");
+static const dd_string LF_XMP_NS_XMP_NOTE = DD_STR("http://ns.adobe.com/xmp/note/");
+static const dd_string LF_XMP_NS_XMP_TEXT = DD_STR("http://ns.adobe.com/xap/1.0/t/");
+static const dd_string LF_XMP_NS_XMP_PAGED_FILE = DD_STR("http://ns.adobe.com/xap/1.0/t/pg/");
+static const dd_string LF_XMP_NS_XMP_GRAPHICS = DD_STR("http://ns.adobe.com/xap/1.0/g/");
+static const dd_string LF_XMP_NS_XMP_IMAGE = DD_STR("http://ns.adobe.com/xap/1.0/g/img/");
+static const dd_string LF_XMP_NS_XMP_FONT = DD_STR("http://ns.adobe.com/xap/1.0/sType/Font#");
+static const dd_string LF_XMP_NS_XMP_DIMENSIONS = DD_STR("http://ns.adobe.com/xap/1.0/sType/Dimensions#");
+static const dd_string LF_XMP_NS_XMP_RESOURCE_EVENT = DD_STR("http://ns.adobe.com/xap/1.0/sType/ResourceEvent#");
+static const dd_string LF_XMP_NS_XMP_RESOURCE_REF = DD_STR("http://ns.adobe.com/xap/1.0/sType/ResourceRef#");
+static const dd_string LF_XMP_NS_XMP_VERSION = DD_STR("http://ns.adobe.com/xap/1.0/sType/Version#");
+static const dd_string LF_XMP_NS_XMP_JOB = DD_STR("http://ns.adobe.com/xap/1.0/sType/Job#");
+static const dd_string LF_XMP_NS_XMP_MANIFEST_ITEM = DD_STR("http://ns.adobe.com/xap/1.0/sType/ManifestItem#");
+static const dd_string LF_XMP_NS_XMP_IDENTIFIER_QUAL = DD_STR("http://ns.adobe.com/xmp/Identifier/qual/1.0/");
+static const dd_string LF_XMP_NS_PDF = DD_STR("http://ns.adobe.com/pdf/1.3/");
+static const dd_string LF_XMP_NS_PDFX = DD_STR("http://ns.adobe.com/pdfx/1.3/");
+static const dd_string LF_XMP_NS_PDFX_ID = DD_STR("http://www.npes.org/pdfx/ns/id/");
+static const dd_string LF_XMP_NS_PDFA_SCHEMA = DD_STR("http://www.aiim.org/pdfa/ns/schema#");
+static const dd_string LF_XMP_NS_PDFA_PROPERTY = DD_STR("http://www.aiim.org/pdfa/ns/property#");
+static const dd_string LF_XMP_NS_PDFA_TYPE = DD_STR("http://www.aiim.org/pdfa/ns/type#");
+static const dd_string LF_XMP_NS_PDFA_FIELD = DD_STR("http://www.aiim.org/pdfa/ns/field#");
+static const dd_string LF_XMP_NS_PDFA_ID = DD_STR("http://www.aiim.org/pdfa/ns/id/");
+static const dd_string LF_XMP_NS_PDFA_EXTENSION = DD_STR("http://www.aiim.org/pdfa/ns/extension/");
+static const dd_string LF_XMP_NS_PHOTOSHOP = DD_STR("http://ns.adobe.com/photoshop/1.0/");
+static const dd_string LF_XMP_NS_PS_ALBUM = DD_STR("http://ns.adobe.com/album/1.0/");
+static const dd_string LF_XMP_NS_EXIF = DD_STR("http://ns.adobe.com/exif/1.0/");
+static const dd_string LF_XMP_NS_EXIF_AUX = DD_STR("http://ns.adobe.com/exif/1.0/aux/");
+static const dd_string LF_XMP_NS_EXIF_EX = DD_STR("http://cipa.jp/exif/1.0/");
+static const dd_string LF_XMP_NS_TIFF = DD_STR("http://ns.adobe.com/tiff/1.0/");
+static const dd_string LF_XMP_NS_PNG = DD_STR("http://ns.adobe.com/png/1.0/");
+static const dd_string LF_XMP_NS_JPEG = DD_STR("http://ns.adobe.com/jpeg/1.0/");
+static const dd_string LF_XMP_NS_JP2K = DD_STR("http://ns.adobe.com/jp2k/1.0/");
+static const dd_string LF_XMP_NS_CAMERA_RAW = DD_STR("http://ns.adobe.com/camera-raw-settings/1.0/");
+static const dd_string LF_XMP_NS_DM = DD_STR("http://ns.adobe.com/xmp/1.0/DynamicMedia/");
+static const dd_string LF_XMP_NS_SCRIPT = DD_STR("http://ns.adobe.com/xmp/1.0/Script/");
+static const dd_string LF_XMP_NS_ASF = DD_STR("http://ns.adobe.com/asf/1.0/");
+static const dd_string LF_XMP_NS_WAV = DD_STR("http://ns.adobe.com/xmp/wav/1.0/");
+static const dd_string LF_XMP_NS_BWF = DD_STR("http://ns.adobe.com/bwf/bext/1.0/");
+static const dd_string LF_XMP_NS_AES_CART = DD_STR("http://ns.adobe.com/aes/cart/");
+static const dd_string LF_XMP_NS_RIFF_INFO = DD_STR("http://ns.adobe.com/riff/info/");
+static const dd_string LF_XMP_NS_IXML = DD_STR("http://ns.adobe.com/ixml/1.0/");
+static const dd_string LF_XMP_NS_STOCK_PHOTO = DD_STR("http://ns.adobe.com/StockPhoto/1.0/");
+static const dd_string LF_XMP_NS_CREATOR_ATOM = DD_STR("http://ns.adobe.com/creatorAtom/1.0/");
+static const dd_string LF_XMP_NS_IPTC_CORE = DD_STR("http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/");
+static const dd_string LF_XMP_NS_IPTC_EXT = DD_STR("http://iptc.org/std/Iptc4xmpExt/2008-02-29/");
+static const dd_string LF_XMP_NS_DICOM = DD_STR("http://ns.adobe.com/DICOM/");
+static const dd_string LF_XMP_NS_PLUS = DD_STR("http://ns.useplus.org/ldf/xmp/1.0/");
+static const dd_string LF_XMP_NS_IX = DD_STR("http://ns.adobe.com/iX/1.0/");
+static const dd_string LF_XMP_NS_MICROSOFT_PHOTO = DD_STR("http://ns.microsoft.com/photo/1.0/");
+/* Google's photo sphere schema, which phones' panorama modes and most stitchers write. */
+static const dd_string LF_XMP_NS_GPANO = DD_STR("http://ns.google.com/photos/1.0/panorama/");
 
-	inline constexpr option_bits value_is_uri = 0x00000002;
-	inline constexpr option_bits has_qualifiers = 0x00000010;
-	inline constexpr option_bits is_qualifier = 0x00000020;
-	inline constexpr option_bits has_lang = 0x00000040;
-	inline constexpr option_bits has_type = 0x00000080;
-	inline constexpr option_bits value_is_struct = 0x00000100;
-	inline constexpr option_bits value_is_array = 0x00000200;
-	inline constexpr option_bits array_is_ordered = 0x00000400;
-	inline constexpr option_bits array_is_alternate = 0x00000800;
-	inline constexpr option_bits array_is_alt_text = 0x00001000;
-	inline constexpr option_bits is_alias = 0x00010000;
-	inline constexpr option_bits has_aliases = 0x00020000;
-	inline constexpr option_bits delete_existing = 0x20000000;
-	inline constexpr option_bits schema_node = 0x80000000;
+/* Option bits describing a node: lf_xmp_option_flag bits, and LF_XMP_SCHEMA_NODE. The values are those of the XMP
+   Toolkit, so code written against it reads naturally. */
+typedef uint32_t lf_xmp_option;
 
-	inline constexpr option_bits composite_mask = value_is_struct | value_is_array;
-	inline constexpr option_bits array_form_mask = value_is_array | array_is_ordered | array_is_alternate |
-	                                               array_is_alt_text;
+typedef enum lf_xmp_option_flag
+{
+	LF_XMP_VALUE_IS_URI = 0x00000002,
+	LF_XMP_HAS_QUALIFIERS = 0x00000010,
+	LF_XMP_IS_QUALIFIER = 0x00000020,
+	LF_XMP_HAS_LANG = 0x00000040,
+	LF_XMP_HAS_TYPE = 0x00000080,
+	LF_XMP_VALUE_IS_STRUCT = 0x00000100,
+	LF_XMP_VALUE_IS_ARRAY = 0x00000200,
+	LF_XMP_ARRAY_IS_ORDERED = 0x00000400,
+	LF_XMP_ARRAY_IS_ALTERNATE = 0x00000800,
+	LF_XMP_ARRAY_IS_ALT_TEXT = 0x00001000,
+	LF_XMP_IS_ALIAS = 0x00010000,
+	LF_XMP_HAS_ALIASES = 0x00020000,
+	LF_XMP_DELETE_EXISTING = 0x20000000,
+	LF_XMP_COMPOSITE_MASK = 0x00000300, /* VALUE_IS_STRUCT | VALUE_IS_ARRAY */
+	LF_XMP_ARRAY_FORM_MASK = 0x00001E00 /* VALUE_IS_ARRAY | ARRAY_IS_ORDERED | ARRAY_IS_ALTERNATE | ARRAY_IS_ALT_TEXT */
+} lf_xmp_option_flag;
 
-	// clang-format off
-	constexpr bool is_array(const option_bits o) { return (o & value_is_array) != 0; }
-	constexpr bool is_struct(const option_bits o) { return (o & value_is_struct) != 0; }
-	constexpr bool is_simple(const option_bits o) { return (o & composite_mask) == 0; }
-	constexpr bool is_ordered(const option_bits o) { return (o & array_is_ordered) != 0; }
-	constexpr bool is_alternate(const option_bits o) { return (o & array_is_alternate) != 0; }
-	constexpr bool is_alt_text(const option_bits o) { return (o & array_is_alt_text) != 0; }
-	constexpr bool is_qualifier_node(const option_bits o) { return (o & is_qualifier) != 0; }
-	constexpr bool is_schema(const option_bits o) { return (o & schema_node) != 0; }
-	// clang-format on
+/* A schema node, as iteration reports one: past what an enumeration constant holds. */
+static const lf_xmp_option LF_XMP_SCHEMA_NODE = 0x80000000u;
 
-	// One node of the tree, as iteration reports it.
-	struct property_info
-	{
-		std::string schema; // The namespace URI of the top-level property.
-		std::string path;   // Empty for the schema node itself, otherwise "dc:subject[1]" and so on.
-		std::string value;  // Empty for arrays and structs.
-		option_bits options = 0;
-	};
-
-	struct serialize_options
-	{
-		bool omit_packet_wrapper = false; // No <?xpacket?> header, padding or trailer: a sidecar.
-		bool read_only_packet = false;    // end="r" and no padding.
-		bool use_compact_format = false;  // Simple unqualified properties become attributes.
-		bool exact_packet_length = false; // Pad the whole packet to exactly `padding` bytes.
-		bool omit_all_formatting = false; // No newlines or indentation.
-		std::uint32_t padding = 0;        // Bytes of padding, 0 for the 2048 default.
-		std::string_view newline = {};    // Defaults to LF.
-		std::string_view indent = {};     // Defaults to three spaces, or one for the compact form.
-		int base_indent = 0;
-	};
-
-	namespace detail
-	{
-		struct node;
-	}
-
-	class meta
-	{
-	public:
-		meta();
-		~meta();
-		meta(const meta& other);
-		meta& operator=(const meta& other);
-		meta(meta&& other) noexcept;
-		meta& operator=(meta&& other) noexcept;
-
-		// Replaces the content with the packet in `text`, which may be UTF-8, UTF-16 or UTF-32, with or
-		// without a byte-order mark or packet wrapper. A malformed packet is not an error: whatever
-		// precedes the first fault is kept, as the toolkit keeps it. Text with no rdf:RDF element
-		// leaves the object empty. False only for a packet the toolkit rejects whole - an alias to
-		// x-default that carries its own language - which leaves the meta empty and status() malformed, so
-		// the packet's emptiness is never mistaken for the file's and written over it.
-		bool parse(std::string_view text);
-
-		bool empty() const;
-		// Empties the packet, and its status.
-		void clear();
-
-		// The first failure since the packet was made, parsed or cleared - each call where the toolkit would
-		// have thrown: a parse that rejected the packet whole, a query whose path cannot name a property, an
-		// edit that could not be made. A caller that reads and edits a packet checks once, after them all; and
-		// serialize, and plan_update (write.h), refuse a packet whose status is a failure.
-		result<void> status() const;
-
-		// The value of rdf:about, which names the resource the packet describes.
-		const std::string& about() const;
-
-		// Paths name a top-level property in `schema` and may continue into it: "creator[2]",
-		// "title[?xml:lang='x-default']", "Flash/exif:Fired", "subject[last()]". A top-level alias
-		// such as tiff:Artist resolves to its actual property, dc:creator[1]. A query is false - or counts
-		// none - where the property is not there; and where the path cannot name one - malformed, in a
-		// namespace never registered, or into a form the property does not have - when the reason is kept
-		// in status() too, as an edit's is.
-		bool get_property(std::string_view schema, std::string_view path, std::string* value = nullptr,
-		                  option_bits* options = nullptr) const;
-		bool exists(std::string_view schema, std::string_view path) const;
-		bool get_property_int(std::string_view schema, std::string_view path, std::int32_t* value,
-		                      option_bits* options = nullptr) const;
-
-		// Arrays are one-based, as in XPath. A missing array counts zero items.
-		int count_array_items(std::string_view schema, std::string_view array) const;
-		bool get_array_item(std::string_view schema, std::string_view array, int index, std::string* value = nullptr,
-		                    option_bits* options = nullptr) const;
-
-		// Picks an item of an alt-text array: the specific language, then the generic one, then
-		// x-default, then the first item.
-		bool get_localized_text(std::string_view schema, std::string_view array, std::string_view generic_lang,
-		                        std::string_view specific_lang, std::string* actual_lang, std::string* value,
-		                        option_bits* options = nullptr) const;
-
-		// An edit is true where it was made. False where the toolkit would throw - a malformed path, an
-		// unregistered namespace, options that contradict each other, or a property of another form than the edit
-		// needs, as a dc:title stored as plain text rather than an alt-text array - with the reason kept in
-		// status() when it is the first failure, and the packet otherwise as the toolkit leaves it.
-		bool set_property(std::string_view schema, std::string_view path, std::string_view value,
-		                  option_bits options = 0);
-		// Creates, or empties, an array or struct.
-		bool set_composite(std::string_view schema, std::string_view path, option_bits options);
-		bool set_property_int(std::string_view schema, std::string_view path, std::int32_t value,
-		                      option_bits options = 0);
-		bool set_localized_text(std::string_view schema, std::string_view array, std::string_view generic_lang,
-		                        std::string_view specific_lang, std::string_view value);
-		bool append_array_item(std::string_view schema, std::string_view array, option_bits array_options,
-		                       std::string_view value, option_bits item_options = 0);
-		bool delete_property(std::string_view schema, std::string_view path);
-
-		// Every node in document order: each schema, then each property followed by its qualifiers
-		// and then its children.
-		std::vector<property_info> properties() const;
-
-		// Fails as status() does where that is a failure, so what a rejected parse or a failed call left is never
-		// written as though it were the whole packet; and, as the toolkit throws, for a tree RDF cannot say -
-		// malformed - options that contradict each other - invalid_argument - and a packet that does not fit the
-		// exact length asked - too_large.
-		result<std::string> serialize(const serialize_options& options = {}) const;
-
-		const detail::node& tree() const { return *_tree; }
-		detail::node& tree() { return *_tree; }
-
-	private:
-		std::unique_ptr<detail::node> _tree;
-		mutable result<void> _status;
-
-		bool failed(libfiles::error kind, const char* what) const;
-	};
-
-	// The namespace table is shared by every meta object, as the toolkit's is. Registering a URI that
-	// is already known returns its existing prefix; a prefix already taken by another URI is made
-	// unique with a numeric suffix. Prefixes are returned with their trailing colon; empty for an empty
-	// URI or a prefix that is not an XML name.
-	std::string register_namespace(std::string_view uri, std::string_view suggested_prefix);
-	bool namespace_prefix(std::string_view uri, std::string* prefix);
-	bool namespace_uri(std::string_view prefix, std::string* uri);
+static inline bool lf_xmp_is_array(lf_xmp_option o)
+{
+	return (o & (lf_xmp_option)LF_XMP_VALUE_IS_ARRAY) != 0;
 }
+
+static inline bool lf_xmp_is_struct(lf_xmp_option o)
+{
+	return (o & (lf_xmp_option)LF_XMP_VALUE_IS_STRUCT) != 0;
+}
+
+static inline bool lf_xmp_is_simple(lf_xmp_option o)
+{
+	return (o & (lf_xmp_option)LF_XMP_COMPOSITE_MASK) == 0;
+}
+
+static inline bool lf_xmp_is_ordered(lf_xmp_option o)
+{
+	return (o & (lf_xmp_option)LF_XMP_ARRAY_IS_ORDERED) != 0;
+}
+
+static inline bool lf_xmp_is_alternate(lf_xmp_option o)
+{
+	return (o & (lf_xmp_option)LF_XMP_ARRAY_IS_ALTERNATE) != 0;
+}
+
+static inline bool lf_xmp_is_alt_text(lf_xmp_option o)
+{
+	return (o & (lf_xmp_option)LF_XMP_ARRAY_IS_ALT_TEXT) != 0;
+}
+
+static inline bool lf_xmp_is_qualifier_node(lf_xmp_option o)
+{
+	return (o & (lf_xmp_option)LF_XMP_IS_QUALIFIER) != 0;
+}
+
+static inline bool lf_xmp_is_schema(lf_xmp_option o)
+{
+	return (o & LF_XMP_SCHEMA_NODE) != 0;
+}
+
+/* ---- Listings and text: results ---------------------------------------------------------------------------------- */
+
+/* One node of the tree, as iteration reports it. Block record: its strings are refs into the listing's block. */
+typedef struct lf_xmp_property_info
+{
+	dd_ref schema; /* the namespace URI of the top-level property */
+	dd_ref path;   /* empty for the schema node itself, otherwise "dc:subject[1]" and so on */
+	dd_ref value;  /* empty for arrays and structs */
+	uint32_t options;
+	uint32_t pad;
+} lf_xmp_property_info;
+
+enum
+{
+	LF_XMP_PROPERTIES_MAGIC = 0x4C465850, /* 'LFXP' */
+	LF_XMP_PROPERTIES_VERSION = 2
+};
+
+/* Every node of a packet in document order, as one block. */
+typedef struct lf_xmp_property_listing
+{
+	dd_block block;
+	dd_span items; /* an array of lf_xmp_property_info */
+} lf_xmp_property_listing;
+
+typedef struct lf_xmp_property_info_list
+{
+	const lf_xmp_property_info* p;
+	size_t len;
+} lf_xmp_property_info_list;
+
+static inline lf_xmp_property_info_list lf_xmp_property_listing_items(const lf_xmp_property_listing* listing)
+{
+	lf_xmp_property_info_list list;
+	size_t count = 0;
+	list.p = (const lf_xmp_property_info*)dd_block_array(&listing->block, listing->items, sizeof(lf_xmp_property_info),
+	                                                     4, &count);
+	list.len = count;
+	return list;
+}
+
+enum
+{
+	LF_XMP_TEXT_MAGIC = 0x4C465854, /* 'LFXT' */
+	LF_XMP_TEXT_VERSION = 2
+};
+
+/* A packet as text, serialized. */
+typedef struct lf_xmp_text
+{
+	dd_block block;
+	dd_ref text;
+} lf_xmp_text;
+
+/* How a packet is serialized. Input only; zero is the toolkit's default layout. */
+typedef struct lf_xmp_serialize_options
+{
+	/* No <?xpacket?> header, padding or trailer: a sidecar. */
+	bool omit_packet_wrapper;
+	/* end="r" and no padding. */
+	bool read_only_packet;
+	/* Simple unqualified properties become attributes. */
+	bool use_compact_format;
+	/* Pad the whole packet to exactly `padding` bytes. */
+	bool exact_packet_length;
+	/* No newlines or indentation. */
+	bool omit_all_formatting;
+	/* Bytes of padding, 0 for the 2048 default. */
+	uint32_t padding;
+	/* Empty for LF; the indent defaults to three spaces, or one for the compact form. */
+	dd_string newline;
+	dd_string indent;
+	int32_t base_indent;
+} lf_xmp_serialize_options;
+
+/* ---- The packet: an instance ------------------------------------------------------------------------------------- */
+
+/* One XMP packet: its tree, its status, its namespaces and their memory. Opaque; made with lf_xmp_meta_create. */
+typedef struct lf_xmp_meta lf_xmp_meta;
+
+/* Makes an empty packet: one block from alloc, and the memory it grows in from alloc too, which must outlive it.
+   DD_NO_MEMORY when alloc refuses, with *out untouched. */
+dd_status lf_xmp_meta_create(const dd_allocator* alloc, lf_xmp_meta** out);
+/* Frees the packet and all its memory, given back to alloc, the allocator it was made with. Null is ignored. */
+void lf_xmp_meta_destroy(lf_xmp_meta* meta, const dd_allocator* alloc);
+
+/* Makes dst the same packet as src, status and namespaces included. Its strings are copied into dst's own memory; dst's
+   own namespaces are replaced by src's, so the prefixes its registrations returned before end with the copy.
+   DD_NO_MEMORY, leaving dst empty, when its memory refuses. */
+dd_status lf_xmp_meta_copy(lf_xmp_meta* dst, const lf_xmp_meta* src);
+
+/* Replaces the content with the packet in text, which may be UTF-8, UTF-16 or UTF-32, with or without a byte-order mark
+   or packet wrapper. A malformed packet is not an error: whatever precedes the first fault is kept, as the toolkit
+   keeps it. Text with no rdf:RDF element leaves the object empty. False only for a packet the toolkit rejects whole -
+   an alias to x-default that carries its own language - which leaves the meta empty and its status malformed, so the
+   packet's emptiness is never mistaken for the file's and written over it. */
+bool lf_xmp_meta_parse(lf_xmp_meta* meta, dd_string text);
+
+bool lf_xmp_meta_empty(const lf_xmp_meta* meta);
+
+/* Empties the packet, and its status. */
+void lf_xmp_meta_clear(lf_xmp_meta* meta);
+
+/* The first failure since the packet was made, parsed or cleared - each call where the toolkit would have thrown: a
+   parse that rejected the packet whole, a query whose path cannot name a property, an edit that could not be made. A
+   caller that reads and edits a packet checks once, after them all; and lf_xmp_serialize, and lf_plan_update (write.h),
+   refuse a packet whose status is a failure. */
+dd_error lf_xmp_meta_status(const lf_xmp_meta* meta);
+
+/* Returns the packet's status and clears it, so a failure a caller has handled does not refuse what the packet is
+   written as next: the DNG SDK's XMP backend carries on past a fault, as the SDK carries on past an exception the
+   toolkit throws. The content is left as the failed call left it. */
+dd_error lf_xmp_meta_take_status(lf_xmp_meta* meta);
+
+/* The value of rdf:about, which names the resource the packet describes: a view into the packet. */
+dd_string lf_xmp_meta_about(const lf_xmp_meta* meta);
+
+/* Paths name a top-level property in `schema` and may continue into it: "creator[2]", "title[?xml:lang='x-default']",
+   "Flash/exif:Fired", "subject[last()]". A top-level alias such as tiff:Artist resolves to its actual property,
+   dc:creator[1]. A query is false - or counts none - where the property is not there; and where the path cannot name
+   one - malformed, in a namespace never registered, or into a form the property does not have - when the reason is kept
+   in the status too, as an edit's is. A value is a view into the packet, valid until the packet changes; value and
+   options may each be null. */
+bool lf_xmp_get_property(lf_xmp_meta* meta, dd_string schema, dd_string path, dd_string* value, lf_xmp_option* options);
+bool lf_xmp_exists(lf_xmp_meta* meta, dd_string schema, dd_string path);
+bool lf_xmp_get_property_int(lf_xmp_meta* meta, dd_string schema, dd_string path, int32_t* value,
+                             lf_xmp_option* options);
+
+/* Arrays are one-based, as in XPath. A missing array counts zero items. */
+int32_t lf_xmp_count_array_items(lf_xmp_meta* meta, dd_string schema, dd_string array);
+bool lf_xmp_get_array_item(lf_xmp_meta* meta, dd_string schema, dd_string array, int32_t index, dd_string* value,
+                           lf_xmp_option* options);
+
+/* Picks an item of an alt-text array: the specific language, then the generic one, then x-default, then the first item.
+   actual_lang and value are views into the packet; either may be null, as may options. */
+bool lf_xmp_get_localized_text(lf_xmp_meta* meta, dd_string schema, dd_string array, dd_string generic_lang,
+                               dd_string specific_lang, dd_string* actual_lang, dd_string* value,
+                               lf_xmp_option* options);
+
+/* An edit is true where it was made. False where the toolkit would throw - a malformed path, an unregistered namespace,
+   options that contradict each other, or a property of another form than the edit needs, as a dc:title stored as plain
+   text rather than an alt-text array - with the reason kept in the status when it is the first failure, and the packet
+   otherwise as the toolkit leaves it. */
+bool lf_xmp_set_property(lf_xmp_meta* meta, dd_string schema, dd_string path, dd_string value, lf_xmp_option options);
+/* Creates, or empties, an array or struct. */
+bool lf_xmp_set_composite(lf_xmp_meta* meta, dd_string schema, dd_string path, lf_xmp_option options);
+bool lf_xmp_set_property_int(lf_xmp_meta* meta, dd_string schema, dd_string path, int32_t value, lf_xmp_option options);
+bool lf_xmp_set_localized_text(lf_xmp_meta* meta, dd_string schema, dd_string array, dd_string generic_lang,
+                               dd_string specific_lang, dd_string value);
+bool lf_xmp_append_array_item(lf_xmp_meta* meta, dd_string schema, dd_string array, lf_xmp_option array_options,
+                              dd_string value, lf_xmp_option item_options);
+bool lf_xmp_delete_property(lf_xmp_meta* meta, dd_string schema, dd_string path);
+
+/* Every node in document order: each schema, then each property followed by its qualifiers and then its children. The
+   listing is packed into *out through pack: in its buffer when it fits, else from its allocator, freed with
+   dd_block_free(&(*out)->block, pack->alloc) when pack->allocated says so; DD_TOO_SMALL with pack->needed for a buffer
+   too small and no allocator. scratch must not be null; error may be. */
+dd_status lf_xmp_list_properties(const lf_xmp_meta* meta, dd_arena* scratch, dd_pack* pack,
+                                 const lf_xmp_property_listing** out, dd_error* error);
+
+/* The packet as text, serialized. Fails, as lf_xmp_meta_status does where that is a failure, so what a rejected parse
+   or a failed call left is never written as though it were the whole packet; and, as the toolkit throws, for a tree RDF
+   cannot say - malformed - options that contradict each other - DD_INVALID_ARGUMENT - and a packet that does not fit
+   the exact length asked - DD_TOO_LARGE. The text is packed into *out through pack, as lf_xmp_list_properties packs.
+   options may be null, for the toolkit's default layout; scratch must not be null; error may be. */
+dd_status lf_xmp_serialize(const lf_xmp_meta* meta, const lf_xmp_serialize_options* options, dd_arena* scratch,
+                           dd_pack* pack, const lf_xmp_text** out, dd_error* error);
+
+/* The packet's namespace table, as the toolkit's registry behaves within it. Registering a URI that is already known
+   returns its existing prefix; a prefix already taken by another URI is made unique with a numeric suffix. Prefixes are
+   returned with their trailing colon; empty for an empty URI, a prefix that is not an XML name, or a packet whose
+   memory refused it. The strings returned live as long as the packet: clearing or parsing it keeps its namespaces. */
+dd_string lf_xmp_register_namespace(lf_xmp_meta* meta, dd_string uri, dd_string suggested_prefix);
+bool lf_xmp_namespace_prefix(const lf_xmp_meta* meta, dd_string uri, dd_string* prefix);
+bool lf_xmp_namespace_uri(const lf_xmp_meta* meta, dd_string prefix, dd_string* uri);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
