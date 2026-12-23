@@ -11,6 +11,7 @@
 #include "dd_test.h"
 
 #include "libfiles/decode.h"
+#include "libfiles/document.h"
 #include "libfiles/exif.h"
 #include "libfiles/exif_listing.h"
 #include "libfiles/icc.h"
@@ -18,6 +19,7 @@
 #include "libfiles/iptc.h"
 #include "libfiles/media.h"
 #include "libfiles/properties.h"
+#include "libfiles/raw.h"
 #include "libfiles/scan.h"
 #include "libfiles/xmp.h"
 
@@ -194,6 +196,55 @@ static void fuzz_file(const dd_file_reader* file, const dd_allocator* alloc, dd_
 	}
 }
 
+static bool fuzz_begin_page(void* ctx, const lf_document_frame* frame)
+{
+	bool* started = ctx;
+	if (*started || frame->width > FUZZ_MAX_DIMENSION || frame->height > FUZZ_MAX_DIMENSION ||
+	    (uint64_t)frame->width * frame->height > FUZZ_MAX_BYTES / 4)
+	{
+		return false;
+	}
+	*started = true;
+	return true;
+}
+
+static void fuzz_row(void* ctx, uint32_t y, dd_view_u8 bytes)
+{
+	(void)ctx;
+	if (y >= FUZZ_MAX_DIMENSION || bytes.len == 0 || bytes.p == NULL)
+	{
+		abort();
+	}
+}
+
+static void fuzz_index_decoders(dd_view_u8 bytes, const dd_file_reader* file, const dd_allocator* alloc,
+                                dd_arena* scratch)
+{
+	const lf_file_type type = lf_identify(bytes);
+	if (type == LF_FILE_TYPE_TIFF || type == LF_FILE_TYPE_PSD)
+	{
+		bool started = false;
+		lf_document_sink sink = {0};
+		lf_document_options options = lf_document_options_default();
+		lf_document_outcome outcome;
+		options.maximum_working_bytes = FUZZ_MAX_BYTES;
+		sink.ctx = &started;
+		sink.begin_frame = fuzz_begin_page;
+		sink.row = fuzz_row;
+		(void)lf_decode_document(file, type == LF_FILE_TYPE_TIFF ? LF_IMAGE_FORMAT_TIFF : LF_IMAGE_FORMAT_PSD, &options,
+		                         alloc, scratch, &sink, &outcome, NULL);
+	}
+	const bool x3f = bytes.len >= 4 && memcmp(bytes.p, "FOVb", 4) == 0;
+	if (x3f || type == LF_FILE_TYPE_TIFF)
+	{
+		dd_pack pack = dd_pack_alloc(alloc);
+		const lf_raw_scan_result* raw = NULL;
+		const dd_status status = lf_scan_raw(file, dd_string_cstr(x3f ? "input.x3f" : "input.dng"),
+		                                     LF_SCAN_INTENT_INDEX, alloc, scratch, NULL, &pack, &raw, NULL);
+		release(status == DD_OK ? &raw->block : NULL, status, alloc);
+	}
+}
+
 static void fuzz_blocks(dd_view_u8 bytes, const dd_allocator* alloc, dd_arena* scratch)
 {
 	dd_pack pack = dd_pack_alloc(alloc);
@@ -208,7 +259,6 @@ static void fuzz_blocks(dd_view_u8 bytes, const dd_allocator* alloc, dd_arena* s
 	lf_srgb_mapping mapping;
 	dd_status status;
 
-	(void)lf_identify(bytes);
 	status = lf_read_exif(bytes, scratch, &pack, &exif, NULL);
 	release(status == DD_OK ? &exif->block : NULL, status, alloc);
 	status = lf_list_exif(bytes, NULL, scratch, &pack, &listing, NULL);
@@ -249,6 +299,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
 
 	fuzz_file(&file, &tally.alloc, &scratch);
 	fuzz_decode(&file, &tally.alloc, &scratch);
+	fuzz_index_decoders(view.bytes, &file, &tally.alloc, &scratch);
 	fuzz_blocks(view.bytes, &tally.alloc, &scratch);
 
 	dd_arena_free(&scratch);

@@ -22,6 +22,8 @@ extern "C"
 {
 #endif
 
+bool lf_psd_valid_header(uint32_t columns, uint32_t rows, uint16_t channels, uint16_t depth, uint16_t mode);
+
 /* The longest header a resource has: the '8BIM' signature, its id, a Pascal name of 255 bytes with its length byte, and
    the length of its data. */
 enum

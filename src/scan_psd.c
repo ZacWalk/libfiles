@@ -45,11 +45,12 @@ typedef struct psd_metadata_budget
 	size_t accepted;
 } psd_metadata_budget;
 
-/* The header limits under which a PSD can be decoded: 8 bits a channel, or a single 1-bit
-   plane in bitmap mode. */
-static bool is_valid_psd_header(uint32_t columns, uint32_t rows, uint16_t channels, uint16_t depth, uint16_t mode)
+bool lf_psd_valid_header(uint32_t columns, uint32_t rows, uint16_t channels, uint16_t depth, uint16_t mode)
 {
-	const bool depth_ok = depth == 8 || (depth == 1 && mode == LF_PSD_MODE_BITMAP && channels == 1);
+	const bool wide = depth == 16 && ((mode == LF_PSD_MODE_GRAYSCALE && channels >= 1) ||
+	                                  ((mode == LF_PSD_MODE_RGB || mode == LF_PSD_MODE_LAB) && channels >= 3) ||
+	                                  (mode == LF_PSD_MODE_CMYK && channels >= 4));
+	const bool depth_ok = wide || depth == 8 || (depth == 1 && mode == LF_PSD_MODE_BITMAP && channels == 1);
 
 	return columns != 0 && rows != 0 && columns <= LF_PSD_MAX_DIMENSION && rows <= LF_PSD_MAX_DIMENSION &&
 	       (uint64_t)columns * rows <= LF_PSD_MAX_PIXELS && channels != 0 && channels <= 56 && depth_ok;
@@ -139,7 +140,7 @@ dd_status lf_scan_psd(lf_scan_context* context)
 		return f->failed;
 	}
 
-	if (!is_valid_psd_header(columns, rows, channels, depth, mode))
+	if (!lf_psd_valid_header(columns, rows, channels, depth, mode))
 	{
 		return DD_OK;
 	}
@@ -153,7 +154,8 @@ dd_status lf_scan_psd(lf_scan_context* context)
 		out->picture = picture_of(LF_CHROMA_FORMAT_GRAY, 1, 0, 0);
 		break;
 	case LF_PSD_MODE_RGB:
-		out->pixel_format = dd_string_cstr(channels >= 4 ? "argb32" : "rgb32");
+		out->pixel_format = dd_string_cstr(depth == 16 ? (channels >= 4 ? "rgba64" : "rgb48")
+		                                               : (channels >= 4 ? "argb32" : "rgb32"));
 		out->picture = picture_of(LF_CHROMA_FORMAT_RGB, bits, channels >= 4, 0);
 		break;
 	case LF_PSD_MODE_LAB:
@@ -165,7 +167,7 @@ dd_status lf_scan_psd(lf_scan_context* context)
 		out->picture = picture_of(LF_CHROMA_FORMAT_CMYK, bits, 0, 0);
 		break;
 	case LF_PSD_MODE_GRAYSCALE:
-		out->pixel_format = (dd_string)DD_STR("gray8");
+		out->pixel_format = dd_string_cstr(depth == 16 ? "gray16" : "gray8");
 		out->picture = picture_of(LF_CHROMA_FORMAT_GRAY, bits, 0, 0);
 		break;
 	case LF_PSD_MODE_INDEXED:

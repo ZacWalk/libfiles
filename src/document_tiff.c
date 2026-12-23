@@ -193,6 +193,142 @@ static uint32_t tiff_unpremultiply(uint32_t channel, uint32_t alpha)
 	return value < 255u ? value : 255u;
 }
 
+/* libtiff unpacks compression and normalizes whole-byte samples to host order. Other depths
+   stay packed most significant bit first, with padding at the end of each scanline. */
+static uint32_t tiff_sample(const uint8_t* p, uint64_t index, uint16_t bits)
+{
+	if (bits == 16 || bits == 24 || bits == 32)
+	{
+		uint32_t value = 0;
+		memcpy(&value, p + index * (bits / 8), bits / 8);
+		return value;
+	}
+	const uint64_t start = index * bits;
+	uint32_t value = 0;
+	for (uint16_t i = 0; i < bits; ++i)
+	{
+		const uint32_t byte = p[(start + i) / 8];
+		value = (value << 1) | ((byte >> (7 - (start + i) % 8)) & 1u);
+	}
+	return value;
+}
+
+static double tiff_double(const uint8_t* p, uint64_t index)
+{
+	double value;
+	memcpy(&value, p + index * sizeof value, sizeof value);
+	return value;
+}
+
+static dd_status tiff_sample_rows(lf_document_decode* d, TIFF* file, uint32_t width, uint32_t height, uint16_t bits,
+                                  uint16_t samples, uint16_t photo, bool separate, dd_slice_u8* strip, dd_slice_u8* row)
+{
+	const uint64_t planes = separate ? samples : 1;
+	const uint64_t line = ((uint64_t)width * bits * (separate ? 1 : samples) + 7) / 8;
+	const uint64_t stride = (uint64_t)width * 4;
+	const uint64_t maximum = bits == 64 ? 0 : (UINT64_C(1) << bits) - 1;
+	double scale = 255.0;
+	uint16_t* map[3] = {NULL, NULL, NULL};
+	uint32_t rows = 0;
+	TIFFGetFieldDefaulted(file, TIFFTAG_ROWSPERSTRIP, &rows);
+	if (rows > height)
+	{
+		rows = height;
+	}
+	if (rows == 0 || TIFFScanlineSize64(file) != line || line > TIFF_SIZE_LIMIT / rows / planes ||
+	    (photo == PHOTOMETRIC_PALETTE &&
+	     (!TIFFGetField(file, TIFFTAG_COLORMAP, &map[0], &map[1], &map[2]) || !map[0] || !map[1] || !map[2])))
+	{
+		return lf_document_fail(d, DD_MALFORMED, "invalid TIFF sample strip layout");
+	}
+	const uint64_t plane_bytes = line * rows;
+	dd_status status = lf_document_working_bytes(d, plane_bytes * planes + stride);
+	if (status != DD_OK)
+	{
+		return status;
+	}
+	if (tiff_buffer(d->scratch, strip, (size_t)(plane_bytes * planes)) != DD_OK ||
+	    tiff_buffer(d->scratch, row, (size_t)stride) != DD_OK)
+	{
+		return DD_LIMIT;
+	}
+	for (uint32_t first = 0; first < height;)
+	{
+		const uint32_t count = rows < height - first ? rows : height - first;
+		const tmsize_t bytes = (tmsize_t)(line * count);
+		for (uint16_t c = 0; c < planes; ++c)
+		{
+			const uint32_t number = TIFFComputeStrip(file, first, c);
+			if (TIFFReadEncodedStrip(file, number, strip->p + plane_bytes * c, bytes) != bytes)
+			{
+				return lf_document_fail(d, DD_TRUNCATED, "incomplete TIFF sample strip");
+			}
+			/* Some scientific RGB rasters store byte levels as doubles rather than normalized colour.
+			   Choose a single scale for the page, never a different one per strip or channel. */
+			if (bits == 64 && first == 0)
+			{
+				for (uint64_t i = 0; i < (uint64_t)bytes / sizeof(double); ++i)
+				{
+					const double value = tiff_double(strip->p + plane_bytes * c, i);
+					if (isfinite(value) && value > 1.0)
+					{
+						scale = 1.0;
+						break;
+					}
+				}
+			}
+		}
+		for (uint32_t y = 0; y < count; ++y)
+		{
+			const uint8_t* source = strip->p + line * y;
+			for (uint32_t x = 0; x < width; ++x)
+			{
+				uint8_t* pixel = row->p + (size_t)x * 4;
+				for (uint16_t c = 0; c < samples; ++c)
+				{
+					const uint8_t* plane = separate ? source + c * plane_bytes : source;
+					const uint64_t index = separate ? x : (uint64_t)x * samples + c;
+					if (bits == 64)
+					{
+						const double level = tiff_double(plane, index) * scale;
+						pixel[2 - c] = !(level > 0.0) ? 0 : level >= 255.0 ? 255 : (uint8_t)(level + 0.5);
+						continue;
+					}
+					const uint32_t value = tiff_sample(plane, index, bits);
+					if (photo == PHOTOMETRIC_PALETTE)
+					{
+						for (uint32_t k = 0; k < 3; ++k)
+						{
+							pixel[2 - k] = (uint8_t)(map[k][value] >> 8);
+						}
+					}
+					else
+					{
+						const uint8_t level = (uint8_t)((value * UINT64_C(255) + maximum / 2) / maximum);
+						if (samples == 1)
+						{
+							memset(pixel, photo == PHOTOMETRIC_MINISWHITE ? 255 - level : level, 3);
+						}
+						else
+						{
+							pixel[2 - c] = level;
+						}
+					}
+				}
+				pixel[3] = 255;
+			}
+			status = lf_document_row(d, first + y, lf_view_u8_make(row->p, (size_t)stride));
+			if (status != DD_OK)
+			{
+				return status;
+			}
+			lf_document_progress(d, first + y + 1, height);
+		}
+		first += count;
+	}
+	return DD_OK;
+}
+
 static dd_status tiff_decode(lf_document_decode* d, TIFF* file)
 {
 	lf_document_info* info = &d->result->info;
@@ -264,7 +400,19 @@ static dd_status tiff_decode(lf_document_decode* d, TIFF* file)
 		grey = photometric == PHOTOMETRIC_MINISWHITE || photometric == PHOTOMETRIC_MINISBLACK;
 		has_alpha = extras != 0 && extra_types != NULL &&
 		            (extra_types[0] == EXTRASAMPLE_ASSOCALPHA || extra_types[0] == EXTRASAMPLE_UNASSALPHA);
-		rgba = TIFFIsTiled(file) != 0 || bits > 8 || planar == PLANARCONFIG_SEPARATE ||
+		uint16_t sample_format = 0;
+		TIFFGetFieldDefaulted(file, TIFFTAG_SAMPLEFORMAT, &sample_format);
+		const bool integer_rows = sample_format == SAMPLEFORMAT_UINT && bits <= 32 &&
+		                          ((grey && samples == 1 && bits != 1 && bits != 2 && bits != 4 && bits != 8 &&
+		                            bits != 16) ||
+		                           (photometric == PHOTOMETRIC_RGB && samples == 3 && bits != 8 && bits != 16) ||
+		                           (photometric == PHOTOMETRIC_PALETTE && samples == 1 && bits == 16));
+		const bool double_rgb = sample_format == SAMPLEFORMAT_IEEEFP && bits == 64 && photometric == PHOTOMETRIC_RGB &&
+		                        samples == 3;
+		const bool sample_rows = !TIFFIsTiled(file) && orientation == ORIENTATION_TOPLEFT && extras == 0 &&
+		                         (integer_rows || double_rgb);
+		rgba = sample_rows || TIFFIsTiled(file) != 0 || bits > 8 || planar == PLANARCONFIG_SEPARATE ||
+		       photometric == PHOTOMETRIC_LOGL || photometric == PHOTOMETRIC_LOGLUV ||
 		       orientation != ORIENTATION_TOPLEFT || photometric == PHOTOMETRIC_SEPARATED ||
 		       photometric == PHOTOMETRIC_YCBCR ||
 		       (extras != 0 && extra_types != NULL && extra_types[0] == EXTRASAMPLE_ASSOCALPHA);
@@ -575,7 +723,16 @@ static dd_status tiff_decode(lf_document_decode* d, TIFF* file)
 			return status;
 		}
 		stride = lf_document_row_bytes(width, frame.storage);
-		if (rgba)
+		if (sample_rows)
+		{
+			status = tiff_sample_rows(d, file, width, height, bits, samples, photometric,
+			                          planar == PLANARCONFIG_SEPARATE, &strip, &row);
+			if (status != DD_OK)
+			{
+				return status;
+			}
+		}
+		else if (rgba)
 		{
 			/* libtiff's raster is premultiplied, but for contiguous grey with unassociated alpha, which it gives as the
 			   file holds it: straight. */
@@ -833,9 +990,11 @@ dd_status lf_document_tiff(lf_document_decode* d)
 	}
 	TIFFOpenOptionsSetErrorHandlerExtR(options, tiff_message, d);
 	TIFFOpenOptionsSetWarningHandlerExtR(options, tiff_message, d);
-	TIFFOpenOptionsSetMaxSingleMemAlloc(options, (tmsize_t)(d->options->maximum_working_bytes < TIFF_SIZE_LIMIT
-	                                                            ? d->options->maximum_working_bytes
-	                                                            : TIFF_SIZE_LIMIT));
+	const tmsize_t limit = (tmsize_t)(d->options->maximum_working_bytes < TIFF_SIZE_LIMIT
+	                                      ? d->options->maximum_working_bytes
+	                                      : TIFF_SIZE_LIMIT);
+	TIFFOpenOptionsSetMaxSingleMemAlloc(options, limit);
+	TIFFOpenOptionsSetMaxCumulatedMemAlloc(options, limit);
 	file = TIFFClientOpenExt("MemSource", "r", &source, tiff_read, tiff_write_stub, tiff_seek, tiff_close_stub,
 	                         tiff_size, tiff_map_stub, tiff_unmap_stub, options);
 	if (file == NULL)

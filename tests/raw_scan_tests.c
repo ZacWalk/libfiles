@@ -325,6 +325,8 @@ static void should_not_scan_what_libraw_cannot_open(dd_test* t)
 	DD_EXPECT(t, lf_raw_scan_listing(scan).len == 0 && scan->width == 0);
 	DD_EXPECT(t, dd_block_bytes(&scan->block, scan->thumbnail_jpeg).len == 0 && scan->thumbnail_written == 0);
 	DD_EXPECT_EQ_U64(t, 0, sink.calls);
+	scan = scan_sample(t, lft_str("FOVb\001\000\002\000"), "truncated.x3f", LF_SCAN_INTENT_INDEX, &sink.table);
+	DD_EXPECT(t, !scan->success && !scan->thumbnail_written && sink.calls == 0);
 	lft_end(t);
 }
 
@@ -471,6 +473,12 @@ static void should_scan_a_raw_file_read_through_a_reader_as_it_scans_the_file_by
 			                            NULL);
 			DD_EXPECT(t, through_failure->success == 0 && through_failure->width == 0 &&
 			                 lf_raw_scan_listing(through_failure).len == 0);
+			through_failure = scan_from(t, &failing.reader, "12_ImageStats_WeightedAverage.dng", LF_SCAN_INTENT_INDEX,
+			                            NULL);
+			DD_EXPECT(t, through_failure->success == 0 && through_failure->width == 0);
+			const lf_raw_scan_result* retry = scan_sample(t, file, "12_ImageStats_WeightedAverage.dng",
+			                                              LF_SCAN_INTENT_INDEX, NULL);
+			DD_EXPECT(t, retry->success != 0 && retry->width != 0);
 		}
 	}
 	lft_end(t);

@@ -76,6 +76,7 @@
       "binaryDir": "${sourceDir}/build/x64-windows/asan",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
+        "LIBFILES_BUILD_FUZZER": "ON",
         "LIBFILES_SANITIZE": "ON"
       }
     },

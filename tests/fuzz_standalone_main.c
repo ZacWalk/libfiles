@@ -31,6 +31,12 @@ static uint8_t* read_whole(const char* path, size_t* size)
 		size_t got;
 		if (len == cap)
 		{
+			if (cap > SIZE_MAX / 2)
+			{
+				free(bytes);
+				(void)fclose(f);
+				return NULL;
+			}
 			const size_t grown = cap == 0 ? (size_t)65536 : cap * 2;
 			uint8_t* bigger = (uint8_t*)realloc(bytes, grown);
 			if (bigger == NULL)
@@ -46,6 +52,12 @@ static uint8_t* read_whole(const char* path, size_t* size)
 		len += got;
 		if (got == 0)
 		{
+			if (ferror(f))
+			{
+				free(bytes);
+				(void)fclose(f);
+				return NULL;
+			}
 			break;
 		}
 	}
@@ -59,9 +71,16 @@ int main(int argc, char** argv)
 	int i;
 	int failed = 0;
 
+	if (argc < 2)
+	{
+		(void)fprintf(stderr, "expected at least one input file\n");
+		return 1;
+	}
 	for (i = 1; i < argc; ++i)
 	{
 		size_t size = 0;
+		(void)fprintf(stderr, "RUN   %s\n", argv[i]);
+		(void)fflush(stderr);
 		uint8_t* bytes = read_whole(argv[i], &size);
 		if (bytes == NULL)
 		{

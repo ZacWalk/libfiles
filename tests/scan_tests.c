@@ -11,6 +11,7 @@
 
 #include "lf_file.h"
 #include "libfiles/identify.h"
+#include "libfiles/media.h"
 #include "libfiles/scan.h"
 #include "photoshop_internal.h"
 #include "scan_internal.h"
@@ -1843,6 +1844,14 @@ static void psd_scan_reads_the_header_and_its_image_resources(dd_test* t)
 	DD_EXPECT_STR(t, "rgb32", pixel_format_of(r));
 	DD_EXPECT_STR(t, "<xmp>", part_text(r, LF_PART_XMP));
 	DD_EXPECT_STR(t, "iptc", part_text(r, LF_PART_IPTC));
+	dd_slice_u8 wide = lft_dup(psd_of(resources, 16));
+	lft_poke(wide, 23, 16);
+	r = packed(t, lft_view(wide));
+	DD_EXPECT(t, succeeded(r));
+	DD_EXPECT_STR(t, "rgb48", pixel_format_of(r));
+	DD_EXPECT_EQ_U64(t, 16, r->record.picture.bit_depth);
+	lft_poke(wide, 25, 2);
+	DD_EXPECT(t, !succeeded(packed(t, lft_view(wide))));
 	lft_end(t);
 }
 
@@ -2300,7 +2309,54 @@ static void pack_refuse_each(dd_test* t)
 	lft_buf_free(&file);
 }
 
+static void index_after_read_failure(dd_test* t)
+{
+	lft_buf jpeg, wav;
+	built_parts at;
+	lft_failing_file failed;
+	lft_file photo, audio;
+	dd_arena scratch;
+	dd_pack pack = dd_pack_alloc(t->alloc);
+	const lf_scan_parts* parts = NULL;
+	const lf_media_scan_result* media = NULL;
+
+	lft_buf_init(&jpeg, t->alloc);
+	lft_buf_init(&wav, t->alloc);
+	build_jpeg(t, &jpeg, &at, false);
+	lft_wav(&wav, 44100, 2, 16, 44100 * 4);
+	if (lft_buf_ok(t, &jpeg) && lft_buf_ok(t, &wav))
+	{
+		lft_scratch_init(&scratch, t);
+		lft_failing_file_init(&failed, lft_buf_view(&jpeg), 24);
+		if (DD_EXPECT_OK(t, lf_scan_pack(&failed.reader, NULL, &scratch, &pack, &parts, NULL)))
+		{
+			DD_EXPECT_STATUS(t, DD_IO, lf_error_record_status(&parts->error));
+			DD_EXPECT(t, !lf_scan_has(&parts->record, LF_SCAN_SUCCESS));
+			dd_block_free(&parts->block, t->alloc);
+		}
+		lft_file_init(&photo, lft_buf_view(&jpeg));
+		if (DD_EXPECT_OK(t, lf_scan_pack(&photo.reader, NULL, &scratch, &pack, &parts, NULL)))
+		{
+			DD_EXPECT_STATUS(t, DD_OK, lf_error_record_status(&parts->error));
+			DD_EXPECT(t, lf_scan_has(&parts->record, LF_SCAN_SUCCESS));
+			DD_EXPECT_EQ_U64(t, at.tiff_len, lf_scan_parts_bytes(parts, LF_PART_EXIF).len);
+			dd_block_free(&parts->block, t->alloc);
+		}
+		lft_file_init(&audio, lft_buf_view(&wav));
+		if (DD_EXPECT_OK(t, lf_scan_media(&audio.reader, NULL, &scratch, &pack, &media, NULL)))
+		{
+			DD_EXPECT_STATUS(t, DD_OK, lf_error_record_status(&media->error));
+			DD_EXPECT(t, media->success != 0 && media->format == LF_MEDIA_FORMAT_WAV);
+			dd_block_free(&media->block, t->alloc);
+		}
+		dd_arena_free(&scratch);
+	}
+	lft_buf_free(&wav);
+	lft_buf_free(&jpeg);
+}
+
 static const dd_test_case scan_pack_cases[] = {
+	{"index_after_read_failure", index_after_read_failure},
 	{"into_buffer", pack_into_buffer},
 	{"too_small", pack_too_small},
 	{"from_allocator", pack_from_allocator},

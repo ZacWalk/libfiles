@@ -264,11 +264,14 @@ codec is configured, and what SIMD each builds for x64, x86 and ARM64.
 
 To build the first-party fuzz target (`tests/fuzz_libfiles.c`, exercising
 `identify`, the scan with each part it locates read back, the packed scan,
-properties, `lf_scan_media`, a decode bounded in size and memory, and the
+properties, `lf_scan_media`, bounded image and TIFF/PSD document decodes,
+LibRaw scans of TIFF-family and X3F inputs, and the
 EXIF/IPTC/XMP/ICC parsers, with a tally that must be empty after each input),
 configure with `-DLIBFILES_BUILD_FUZZER=ON` (links `-fsanitize=fuzzer` under
 Clang, or builds a standalone corpus runner, `tests/fuzz_standalone_main.c`, on
-other toolchains).
+other toolchains). The Windows ASan preset replays fixed HEIC and DNG samples
+with the standalone runner. It prints each path to stderr before reading it,
+so the last `RUN` line identifies the file being processed if the run stops.
 
 ## Documentation
 

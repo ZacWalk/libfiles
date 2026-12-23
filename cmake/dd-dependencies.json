@@ -12,8 +12,8 @@
       "method": "application"
     },
     "openmpt": {
-      "url": "https://lib.openmpt.org/files/libopenmpt/src/libopenmpt-0.8.10+release.autotools.tar.gz",
-      "sha256": "976d259288c40cd285771f77d09eff3d02514511d5677ecfcfb53be5013317e2",
+      "url": "https://lib.openmpt.org/files/libopenmpt/src/libopenmpt-0.8.11+release.autotools.tar.gz",
+      "sha256": "8cb9e1952fa7dc362a31cce97a6c4586de22edf042de427121a8d4919d77e724",
       "method": "application"
     },
     "ffmpeg": {
@@ -22,8 +22,8 @@
       "method": "application"
     },
     "libjpeg-turbo": {
-      "url": "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.1/libjpeg-turbo-3.2.1.tar.gz",
-      "sha256": "c27ad72a68da151177929aa969ae773a2da5ac2af9ce946079314fdac8cece7f",
+      "url": "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.2/libjpeg-turbo-3.2.2.tar.gz",
+      "sha256": "6d47c2b56790451c118a7a5d6a905c7a0f0ca51ba7adeaf5321f576d95ed385a",
       "method": "application"
     },
     "nasm": {
@@ -102,8 +102,8 @@
       "method": "application"
     },
     "dngsdk": {
-      "url": "https://download.adobe.com/pub/adobe/dng/dng_sdk_1_7_1_2802_20261110.zip",
-      "sha256": "e9bb04e956da3605d8ef4f821bdb979a250c22546b0332b7f81a93b11da7cceb",
+      "url": "https://download.adobe.com/pub/adobe/dng/dng_sdk_1_7_1_2835_20261208.zip",
+      "sha256": "4bd01a0346ab1cd41f971e644b94a94e4119311a7a7dea5568e3a258526294f3",
       "method": "application"
     }
   }

@@ -494,6 +494,12 @@ if(PROJECT_IS_TOP_LEVEL OR DD_WORKSPACE_BUILD)
             endif()
         else()
             target_sources(libfiles_fuzzer PRIVATE tests/fuzz_standalone_main.c)
+            if(LIBFILES_HEIF AND LIBFILES_RAW)
+                add_test(NAME libfiles-replay COMMAND libfiles_fuzzer
+                    "${libheif_SOURCE_DIR}/examples/example.heic"
+                    "${_lf_test_data_raw_scan}/12_ImageStats_WeightedAverage.dng")
+                set_tests_properties(libfiles-replay PROPERTIES LABELS "libfiles;headless" TIMEOUT 60)
+            endif()
         endif()
     endif()
 endif()

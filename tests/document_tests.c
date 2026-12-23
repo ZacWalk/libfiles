@@ -968,7 +968,7 @@ typedef struct tiff_strip
 	uint32_t extra;
 	/* Whether the decode asks for legacy TIFF storage. */
 	bool legacy;
-	uint8_t bytes[16];
+	uint8_t bytes[24];
 	uint32_t len;
 	lf_document_storage storage;
 	/* BGRA, row after row. */
@@ -978,9 +978,10 @@ typedef struct tiff_strip
 /* A little-endian TIFF of the strip, which follows its one directory. */
 static dd_view_u8 tiff_of_strip(const tiff_strip* s)
 {
-	const uint32_t count = s->extra != 0 ? 10 : 9;
+	const bool doubles = s->bits == 64;
+	const uint32_t count = s->extra != 0 || doubles ? 10 : 9;
 	const uint32_t directory_end = 14 + count * 12;
-	const uint32_t strip_offset = directory_end + (s->samples > 2 ? s->samples * 2 : 0);
+	const uint32_t strip_offset = directory_end + (s->samples > 2 ? s->samples * 2 : 0) + (doubles ? 6 : 0);
 	const uint32_t sample_bits = s->samples > 2 ? directory_end : s->samples == 2 ? s->bits | (s->bits << 16) : s->bits;
 	/* tag, type, count, value */
 	const uint32_t entries[10][4] = {
@@ -993,7 +994,7 @@ static dd_view_u8 tiff_of_strip(const tiff_strip* s)
 		{277, 3, 1, s->samples},           /* SamplesPerPixel */
 		{278, 4, 1, s->height},            /* RowsPerStrip */
 		{279, 4, 1, s->len},               /* StripByteCounts */
-		{338, 3, 1, s->extra},             /* ExtraSamples */
+		{doubles ? 339u : 338u, 3, doubles ? 3u : 1u, doubles ? directory_end + 6 : s->extra},
 	};
 	lft_buf file = lft_builder();
 	uint32_t i;
@@ -1017,6 +1018,13 @@ static dd_view_u8 tiff_of_strip(const tiff_strip* s)
 			lft_put_le16(&file, s->bits);
 		}
 	}
+	if (doubles)
+	{
+		for (i = 0; i < 3; ++i)
+		{
+			lft_put_le16(&file, 3);
+		}
+	}
 	lft_put(&file, lft_bytes(s->bytes, s->len));
 	return lft_buf_view(&file);
 }
@@ -1028,6 +1036,13 @@ static void native_tiff_decodes_grey_strips_of_every_depth_either_way_up_with_or
 	   row, colour's too, is the frame's length. */
 	/* clang-format off */
 	static const tiff_strip strips[] = {
+		{"double RGB, normalized and NaN", 1, 1, 64, 3, 2, 0, false,
+		 {0,0,0,0,0,0,0xf0,0x3f, 0,0,0,0,0,0,0xe0,0x3f, 0,0,0,0,0,0,0xf8,0x7f},
+		 24, LF_DOCUMENT_STORAGE_BGRA32, {0xffff8000u}},
+		{"6-bit row padding", 2, 2, 6, 1, 1, 0, false, {0x03, 0xf0, 0xfc, 0}, 4, LF_DOCUMENT_STORAGE_BGRA32,
+		 {0xff000000u, 0xffffffffu, 0xffffffffu, 0xff000000u}},
+		{"4-bit RGB", 2, 1, 4, 3, 2, 0, false, {0xf0, 0x00, 0x0f}, 3, LF_DOCUMENT_STORAGE_BGRA32,
+		 {0xffff0000u, 0xff0000ffu}},
 		{"1-bit, zero black", 5, 2, 1, 1, 1, 0, false, {0xb0, 0x48}, 2, LF_DOCUMENT_STORAGE_INDEXED1,
 		 {0xffffffffu, 0xff000000u, 0xffffffffu, 0xffffffffu, 0xff000000u, 0xff000000u, 0xffffffffu, 0xff000000u,
 		  0xff000000u, 0xffffffffu}},

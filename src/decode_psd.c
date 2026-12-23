@@ -3,13 +3,13 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // Purpose: Decoding a PSD's composite image - the flattened copy Photoshop keeps after the layers - in
-// bitmap, grayscale, indexed, RGB, CMYK, multichannel, duotone and Lab modes, at 8 bits a channel or 1
-// for bitmap mode, raw or PackBits.
+// bitmap, grayscale, indexed, RGB, CMYK, multichannel, duotone and Lab modes, raw or PackBits.
 
 #include "decode_internal.h"
 
 #include "document_internal.h"
 #include "libfiles/scan.h"
+#include "photoshop_internal.h"
 #include "pixels_internal.h"
 
 #include <math.h>
@@ -26,13 +26,6 @@ enum
 	PSD_MULTICHANNEL_MODE = 7,
 	PSD_DUOTONE_MODE = 8,
 	PSD_LAB_MODE = 9
-};
-
-// Shared with the scanner's sense of a sane header (scan_psd.c's), so an image that scans is one that decodes.
-enum
-{
-	PSD_MAX_DIMENSION = 30000,
-	PSD_MAX_PIXELS = 256 * 1024 * 1024
 };
 
 // The tables a display decode computes once: the sRGB encoding of linear light at 4096 steps, and the Lab lightness
@@ -74,15 +67,6 @@ typedef struct psd_run
 	bool refused;
 	bool cancelled;
 } psd_run;
-
-static bool psd_is_valid_header(uint32_t columns, uint32_t rows, uint16_t channels, uint16_t depth, uint16_t mode)
-{
-	// Bitmap mode is the only depth besides 8 decoded: a single 1-bit plane.
-	const bool depth_ok = depth == 8 || (depth == 1 && mode == PSD_BITMAP_MODE && channels == 1);
-
-	return columns != 0 && rows != 0 && columns <= PSD_MAX_DIMENSION && rows <= PSD_MAX_DIMENSION &&
-	       (uint64_t)columns * rows <= PSD_MAX_PIXELS && channels != 0 && channels <= 56 && depth_ok;
-}
 
 // Which byte of a pixel a channel lands in: the first three are red, green and blue (or cyan, magenta and yellow, or L,
 // a and b), and every later one shares the fourth byte.
@@ -158,7 +142,7 @@ static bool psd_decode_packbits(dd_slice_u8 dst, dd_view_u8 packed)
 
 // Merges one decoded plane into a row of columns pixels, pixel_stride bytes each, its values into one byte of each
 // pixel. A bitmap-mode row packs eight pixels to the byte, most significant bit first, and a set bit is black.
-static void psd_scatter_plane(dd_slice_u8 row, dd_view_u8 plane, uint32_t columns, bool is_bitmap, uint32_t byte,
+static void psd_scatter_plane(dd_slice_u8 row, dd_view_u8 plane, uint32_t columns, uint16_t depth, uint32_t byte,
                               uint32_t pixel_stride, bool replace)
 {
 	uint32_t x;
@@ -167,9 +151,8 @@ static void psd_scatter_plane(dd_slice_u8 row, dd_view_u8 plane, uint32_t column
 	{
 		return;
 	}
-	LF_CHECK(row.len >= (size_t)columns * pixel_stride &&
-	         plane.len >= (is_bitmap ? ((size_t)columns + 7) / 8 : columns));
-	if (is_bitmap)
+	LF_CHECK(row.len >= (size_t)columns * pixel_stride && plane.len >= ((size_t)columns * depth + 7) / 8);
+	if (depth == 1)
 	{
 		for (x = 0; x < columns; x++)
 		{
@@ -190,14 +173,10 @@ static void psd_scatter_plane(dd_slice_u8 row, dd_view_u8 plane, uint32_t column
 		for (x = 0; x < columns; x++)
 		{
 			uint8_t* value = &row.p[(size_t)x * pixel_stride + byte];
-			if (replace)
-			{
-				*value = plane.p[x];
-			}
-			else
-			{
-				*value |= plane.p[x];
-			}
+			const uint8_t sample = depth == 16
+			                           ? (uint8_t)(((uint32_t)plane.p[2 * x] * 256 + plane.p[2 * x + 1] + 128) / 257)
+			                           : plane.p[x];
+			*value = replace ? sample : (uint8_t)(*value | sample);
 		}
 	}
 }
@@ -323,7 +302,7 @@ static dd_status psd_read(psd_run* run, lf_cursor* in)
 	{
 		return file->failed;
 	}
-	if (!psd_is_valid_header(run->columns, run->rows, run->channels, depth, run->mode))
+	if (!lf_psd_valid_header(run->columns, run->rows, run->channels, depth, run->mode))
 	{
 		run->text = "the PSD's header describes no image that is decoded";
 		return DD_MALFORMED;
@@ -336,20 +315,7 @@ static dd_status psd_read(psd_run* run, lf_cursor* in)
 	run->frame.width = run->columns;
 	run->frame.height = run->rows;
 
-	if (run->document == NULL)
-	{
-		const dd_status allocated = lf_decode_allocate(run->context, &run->frame, &run->out);
-		if (allocated != DD_OK)
-		{
-			run->refused = allocated == DD_REFUSED;
-			return allocated;
-		}
-		for (y = 0; y < run->rows; ++y)
-		{
-			memset(lf_frame_row(&run->out, y), 0, (size_t)4 * run->columns);
-		}
-	}
-	else
+	if (run->document != NULL)
 	{
 		lf_document_storage storage;
 
@@ -553,9 +519,38 @@ static dd_status psd_read(psd_run* run, lf_cursor* in)
 		return DD_UNSUPPORTED;
 	}
 
-	if (run->document != NULL)
+	plane_bytes = ((size_t)run->columns * depth + 7) / 8;
+	decoded_channels = is_single_channel ? 1u : (uint32_t)run->channels;
+	/* Reject missing planes or row tables before asking the sink for a full-size image. */
+	const uint64_t required = (uint64_t)run->rows * run->channels *
+	                          (run->compression == 0 ? plane_bytes : sizeof(uint16_t));
+	if (required > lf_cursor_remaining(in))
 	{
-		const lf_document_storage intermediate = run->is_bitmap ? LF_DOCUMENT_STORAGE_GRAY8 : run->native_frame.storage;
+		lf_file_fail_text(file, DD_TRUNCATED, "the PSD composite data is incomplete");
+		return file->failed;
+	}
+	if (run->document == NULL)
+	{
+		const dd_status allocated = lf_decode_allocate(run->context, &run->frame, &run->out);
+		if (allocated != DD_OK)
+		{
+			run->refused = allocated == DD_REFUSED;
+			return allocated;
+		}
+		for (y = 0; y < run->rows; ++y)
+		{
+			memset(lf_frame_row(&run->out, y), 0, (size_t)4 * run->columns);
+		}
+	}
+	else
+	{
+		const lf_document_storage intermediate = run->is_bitmap               ? LF_DOCUMENT_STORAGE_GRAY8
+		                                         : run->mode == PSD_CMYK_MODE ? LF_DOCUMENT_STORAGE_BGRA32
+		                                                                      : run->native_frame.storage;
+		if (run->mode == PSD_CMYK_MODE)
+		{
+			run->pixel_stride = 4;
+		}
 		const uint64_t bytes = (uint64_t)lf_document_row_bytes(run->columns, intermediate) * run->rows;
 		lf_document_info* info = &run->document->result->info;
 		dd_status status;
@@ -591,13 +586,11 @@ static dd_status psd_read(psd_run* run, lf_cursor* in)
 
 	// Grayscale, duotone, indexed and bitmap images are mapped from the first byte afterwards, so their single plane is
 	// decoded there.
-	plane_bytes = run->is_bitmap ? ((size_t)run->columns + 7) / 8 : (size_t)run->columns;
 	plane = dd_arena_bytes(run->arena, plane_bytes);
 	if (plane.p == NULL && plane_bytes != 0)
 	{
 		return lf_arena_status(run->arena);
 	}
-	decoded_channels = is_single_channel ? 1u : (uint32_t)run->channels;
 
 	if (run->compression == 1)
 	{
@@ -667,7 +660,7 @@ static dd_status psd_read(psd_run* run, lf_cursor* in)
 					run->text = "a PSD row's PackBits run does not fill the row";
 					return DD_MALFORMED;
 				}
-				psd_scatter_plane(psd_row(run, y), lf_slice_u8_view(plane), run->columns, run->is_bitmap,
+				psd_scatter_plane(psd_row(run, y), lf_slice_u8_view(plane), run->columns, depth,
 				                  is_single_channel ? 0 : psd_channel_byte(channel), run->pixel_stride,
 				                  run->document != NULL);
 			}
@@ -700,7 +693,7 @@ static dd_status psd_read(psd_run* run, lf_cursor* in)
 				{
 					return file->failed;
 				}
-				psd_scatter_plane(psd_row(run, y), lf_slice_u8_view(plane), run->columns, run->is_bitmap,
+				psd_scatter_plane(psd_row(run, y), lf_slice_u8_view(plane), run->columns, depth,
 				                  is_single_channel ? 0 : psd_channel_byte(channel), run->pixel_stride,
 				                  run->document != NULL);
 			}
@@ -799,15 +792,17 @@ static dd_status psd_finish_document(const psd_run* run)
 				uint8_t* p = pixels + (size_t)x * run->pixel_stride;
 				if (run->mode == PSD_CMYK_MODE)
 				{
-					const int32_t black = run->pixel_stride == 3 ? 255 : p[3];
+					const int32_t black = p[3];
+					const size_t output_stride = run->native_frame.storage == LF_DOCUMENT_STORAGE_BGR24 ? 3u : 4u;
+					uint8_t* out = pixels + (size_t)x * output_stride;
 					size_t c;
 					for (c = 0; c < 3; ++c)
 					{
-						p[c] = psd_byte_clamp(255 - (p[c] + black));
+						out[c] = psd_byte_clamp(255 - (p[c] + black));
 					}
-					if (run->pixel_stride == 4)
+					if (output_stride == 4)
 					{
-						p[3] = 255;
+						out[3] = 255;
 					}
 				}
 				else if (run->mode == PSD_LAB_MODE)
@@ -818,6 +813,11 @@ static dd_status psd_finish_document(const psd_run* run)
 						p[3] = 255;
 					}
 				}
+			}
+			if (run->mode == PSD_CMYK_MODE && run->native_frame.storage == LF_DOCUMENT_STORAGE_BGR24)
+			{
+				const size_t used = (size_t)run->columns * 3;
+				memset(pixels + used, 0, stride - used);
 			}
 			status = lf_document_row(d, y, lf_view_u8_make(pixels, stride));
 		}

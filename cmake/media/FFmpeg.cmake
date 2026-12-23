@@ -74,7 +74,7 @@ if (TARGET libfiles-openmpt)
     else ()
         set(_ff_cxx_lib "-lstdc++ -lm")
     endif ()
-    _ff_describe_vendored(libopenmpt libfiles-openmpt 0.8.10
+    _ff_describe_vendored(libopenmpt libfiles-openmpt 0.8.11
             "${openmpt_SOURCE_DIR}" "${_ff_cxx_lib}")
 endif ()
 

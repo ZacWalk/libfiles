@@ -1,7 +1,7 @@
 # LibRaw, for libfiles' consumers' camera raw decoding - and, with the DNG SDK beside it, DNG decoding:
 # fetched as the release archive at its SHA-256 (cmake/dd-dependencies.json) and built by this recipe as
 # libfiles::raw, from its library's sources - without RawSpeed, the samples or the placeholder units -
-# with the DNG SDK (USE_DNGSDK) and libjpeg (USE_JPEG). A caller that hands LibRaw a dng_host decodes
+# with the DNG SDK (USE_DNGSDK), X3F (USE_X3FTOOLS) and libjpeg (USE_JPEG). A caller that hands LibRaw a dng_host decodes
 # DNGs through the SDK, JPEG XL ones among them. The fetched tree is upstream's own, unmodified.
 # CMakeLists.txt includes this when LIBFILES_RAW is on.
 #
@@ -58,7 +58,7 @@ target_link_libraries(libfiles-raw PUBLIC libfiles::dng libfiles::jpeg)
 
 # LibRaw's linear-curve path for 8-bit DNG rasters writes only half of its raw store, and without this switch the
 # other half is whatever the heap held. LIBRAW_CALLOC_RAWSTORE makes LibRaw zero its raw store instead.
-target_compile_definitions(libfiles-raw PRIVATE LIBRAW_NODLL LIBRAW_LIBRARY_BUILD LIBRAW_BUILDLIB USE_DNGSDK USE_JPEG
+target_compile_definitions(libfiles-raw PRIVATE LIBRAW_NODLL LIBRAW_LIBRARY_BUILD LIBRAW_BUILDLIB USE_DNGSDK USE_JPEG USE_X3FTOOLS
     QT_NO_DEBUG QT_LARGEFILE_SUPPORT LIBRAW_CALLOC_RAWSTORE)
 
 # The datastream constructors that take a wide path exist only where the OS takes one.

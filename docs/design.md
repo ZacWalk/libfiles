@@ -192,6 +192,11 @@ they never disagree about what a file is.
 
 - **The operations**: scan is `lf_scan`, media `lf_scan_media`, decode `lf_decode`, document `lf_decode_document`,
   packet `lf_read_packet`, and update `lf_plan_update`.
+- **Display precision**: 16-bit grayscale, RGB, Lab and CMYK Photoshop composites retain their source depth in the
+  scan and round to 8-bit samples for display and document rows. The TIFF document reader also expands top-left
+  unsigned grayscale and RGB strips with packed samples, 16-bit palette indices and double RGB to BGRA.
+  Double RGB uses normalized levels unless the first strip contains a finite sample above one, in which case
+  the page uses byte levels.
 - **Codecs**: decode and document need the format's codec for JPEG, PNG, WebP, GIF, TIFF, HEIF and JPEG XL; Photoshop,
   BMP, PCX and WordPerfect graphics are read natively. `lf_supports_encode_format` says BMP always; JPEG, PNG, WebP,
   JPEG XL, GIF and TIFF with their codecs; AVIF with libheif; HEIC never.

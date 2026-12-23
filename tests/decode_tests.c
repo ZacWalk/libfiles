@@ -446,7 +446,7 @@ static dd_view_u8 psd_resource(uint32_t id, dd_view_u8 data)
    as PackBits literal runs of at most 128 bytes, every row's run length first. */
 static dd_view_u8 make_psd(const psd_spec* s)
 {
-	const size_t row_bytes = s->depth == 1 ? ((size_t)s->width + 7) / 8 : (size_t)s->width;
+	const size_t row_bytes = ((size_t)s->width * s->depth + 7) / 8;
 	lft_buf b = lft_builder();
 	size_t i;
 	uint32_t y;
@@ -725,6 +725,36 @@ static dd_status decode_psd(dd_test* t, const psd_spec* s, lfp_sink* sink, lf_de
 	return lfp_decode(t, make_psd(s), NULL, sink, outcome, &error);
 }
 
+static void psd_wide_samples_need_both_bytes_in_each_row(dd_test* t)
+{
+	lft_begin(t);
+	for (uint32_t pass = 0; pass < 2; ++pass)
+	{
+		const dd_view_u8 plane = lft_u8s(8, 0, 0, 0, 255, 128, 128, 255, 255);
+		psd_spec s = psd_of(&plane, 1);
+		s.mode = 1;
+		s.depth = 16;
+		s.packbits = pass != 0;
+		lfp_sink sink;
+		lf_decode_outcome outcome;
+		DD_EXPECT_OK(t, decode_psd(t, &s, &sink, &outcome));
+		DD_EXPECT(t, lfp_sink_pixel_is(&sink, 1, 0, 1, 1, 1, 0));
+		DD_EXPECT(t, lfp_sink_pixel_is(&sink, 0, 1, 128, 128, 128, 0));
+		DD_EXPECT(t, lfp_sink_pixel_is(&sink, 1, 1, 255, 255, 255, 0));
+		lfp_sink_free(&sink);
+		const dd_view_u8 file = make_psd(&s);
+		dd_error error = {0};
+		lfp_sink_init(&sink, t);
+		DD_EXPECT(t, lfp_decode(t, lft_cut(file, file.len - 1), NULL, &sink, &outcome, &error) != DD_OK);
+		if (!s.packbits)
+		{
+			DD_EXPECT_EQ_U64(t, 0, sink.calls);
+		}
+		lfp_sink_free(&sink);
+	}
+	lft_end(t);
+}
+
 static void psd_grayscale_duotone_bitmap_indexed_and_multichannel_map_from_their_one_plane(dd_test* t)
 {
 	dd_view_u8 planes[2];
@@ -821,6 +851,21 @@ static void psd_cmyk_and_lab_convert_to_rgb(dd_test* t)
 	DD_EXPECT(t, lfp_sink_pixel_is(&sink, 0, 1, 0, 0, 0, 255));
 	DD_EXPECT(t, lfp_sink_pixel_is(&sink, 1, 1, 255, 255, 155, 255));
 	lfp_sink_free(&sink);
+	{
+		const dd_view_u8 wide[] = {lft_fill(8, 0), lft_fill(8, 0), lft_fill(8, 0),
+		                           lft_u8s(8, 0, 0, 255, 255, 128, 128, 0, 0)};
+		psd_spec spec = psd_of(wide, 4);
+		spec.depth = 16;
+		spec.mode = 4;
+		lfp_capture capture;
+		lf_document_outcome doc;
+		dd_error error = {0};
+		lfp_capture_init(&capture, t);
+		DD_EXPECT_OK(t, lfp_decode_document(t, make_psd(&spec), LF_IMAGE_FORMAT_PSD, NULL, &capture, &doc, &error));
+		const uint8_t expected[] = {255, 255, 255, 0, 0, 0, 0, 0, 127, 127, 127, 255, 255, 255, 0, 0};
+		DD_EXPECT_BYTES(t, dd_view_u8_make(expected, sizeof expected), lfp_captured_pixels(&capture, 0));
+		lfp_capture_free(&capture);
+	}
 
 	/* L at 100 with a and b at 0 is white; L at 0 is black. */
 	planes[0] = lft_u8s(4, 255, 0, 255, 0);
@@ -1057,6 +1102,7 @@ static const dd_test_case decode_cases[] = {
      psd_profile_not_srgb_comes_mapped_when_asked_and_as_it_was_otherwise},
 	{"psd_grayscale_duotone_bitmap_indexed_and_multichannel_map_from_their_one_plane",
      psd_grayscale_duotone_bitmap_indexed_and_multichannel_map_from_their_one_plane},
+	{"psd_wide_samples_need_both_bytes_in_each_row", psd_wide_samples_need_both_bytes_in_each_row},
 	{"psd_cmyk_and_lab_convert_to_rgb", psd_cmyk_and_lab_convert_to_rgb},
 	{"psd_decode_writes_each_rows_pixels_and_nothing_past_them",
      psd_decode_writes_each_rows_pixels_and_nothing_past_them},
