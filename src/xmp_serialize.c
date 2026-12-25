@@ -392,14 +392,19 @@ static void ser_normalize(ser_ctx* c, lf_xmp_node* array)
 	}
 }
 
-/* ---- Verbose elements -------------------------------------------------------------------------------------------- */
+/* ---- Elements ---------------------------------------------------------------------------------------------------- */
+
+static void compact_struct(ser_ctx* c, ser_writer* w, lf_xmp_node* n, int32_t indent, dd_string element_name,
+                           bool has_resource_qualifier);
 
 /* Writes the start of a property as an element, and queues what follows it: its qualifiers and children, then its end
    tag. */
-static void verbose_begin(ser_ctx* c, ser_writer* w, lf_xmp_node* n, int32_t indent, bool as_rdf_value)
+static void begin_element(ser_ctx* c, ser_writer* w, ser_task task)
 {
-	bool emit_end_tag = true;
-	bool indent_end_tag = true;
+	lf_xmp_node* n = task.node;
+	const int32_t indent = task.indent;
+	const bool compact = task.kind == task_compact_child;
+	const bool as_rdf_value = !compact && task.flag;
 	const uint32_t form = n->options & LF_XMP_COMPOSITE_MASK;
 
 	dd_string element_name = n->name;
@@ -445,7 +450,7 @@ static void verbose_begin(ser_ctx* c, ser_writer* w, lf_xmp_node* n, int32_t ind
 
 	if (has_general_qualifiers && !as_rdf_value)
 	{
-		if (has_resource_qualifier)
+		if (!compact && has_resource_qualifier)
 		{
 			ser_fail(c, DD_MALFORMED, "Can't mix rdf:resource and general qualifiers");
 			return;
@@ -457,7 +462,11 @@ static void verbose_begin(ser_ctx* c, ser_writer* w, lf_xmp_node* n, int32_t ind
 		/* The value as rdf:value first, then the general qualifiers, then the end tag. */
 		queue_end_tag(c, n, element_name, indent, true);
 		ser_task quals = make_task(task_verbose_qualifiers, n, indent + 1);
-		quals.flag = true;
+		quals.flag = !compact;
+		if (compact && (n->options & LF_XMP_HAS_LANG))
+		{
+			quals.index = 1;
+		}
 		push_task(c, quals);
 		ser_task value = make_task(task_verbose, n, indent + 1);
 		value.flag = true;
@@ -473,19 +482,17 @@ static void verbose_begin(ser_ctx* c, ser_writer* w, lf_xmp_node* n, int32_t ind
 			write_value(c, w, n->value, true);
 			buf_lit(c, w->out, "\"/>");
 			write_newline(c, w);
-			emit_end_tag = false;
 		}
 		else if (n->value.len == 0)
 		{
 			buf_lit(c, w->out, "/>");
 			write_newline(c, w);
-			emit_end_tag = false;
 		}
 		else
 		{
 			buf_char(c, w->out, '>');
 			write_value(c, w, n->value, false);
-			indent_end_tag = false;
+			queue_end_tag(c, n, element_name, indent, false);
 		}
 	}
 	else if (form & LF_XMP_VALUE_IS_ARRAY)
@@ -493,8 +500,11 @@ static void verbose_begin(ser_ctx* c, ser_writer* w, lf_xmp_node* n, int32_t ind
 		buf_char(c, w->out, '>');
 		write_newline(c, w);
 		write_array_tag(c, w, n->options, indent + 1, n->child_count, true);
-		queue_array_body(c, n, indent, task_verbose_children, element_name);
-		return;
+		queue_array_body(c, n, indent, compact ? task_compact_children : task_verbose_children, element_name);
+	}
+	else if (compact)
+	{
+		compact_struct(c, w, n, indent, element_name, has_resource_qualifier);
 	}
 	else if (!has_resource_qualifier)
 	{
@@ -502,7 +512,6 @@ static void verbose_begin(ser_ctx* c, ser_writer* w, lf_xmp_node* n, int32_t ind
 		{
 			buf_lit(c, w->out, " rdf:parseType=\"Resource\"/>");
 			write_newline(c, w);
-			emit_end_tag = false;
 		}
 		else
 		{
@@ -510,7 +519,6 @@ static void verbose_begin(ser_ctx* c, ser_writer* w, lf_xmp_node* n, int32_t ind
 			write_newline(c, w);
 			queue_end_tag(c, n, element_name, indent, true);
 			push_task(c, make_task(task_verbose_children, n, indent + 1));
-			return;
 		}
 	}
 	else
@@ -534,12 +542,6 @@ static void verbose_begin(ser_ctx* c, ser_writer* w, lf_xmp_node* n, int32_t ind
 
 		buf_lit(c, w->out, "/>");
 		write_newline(c, w);
-		emit_end_tag = false;
-	}
-
-	if (emit_end_tag)
-	{
-		queue_end_tag(c, n, element_name, indent, indent_end_tag);
 	}
 }
 
@@ -571,165 +573,63 @@ static bool compact_attr_props(ser_ctx* c, ser_writer* w, lf_xmp_node* parent, i
 	return all_are_attrs;
 }
 
-/* One child of a compact element list, written as an element, and what follows it queued. */
-static void compact_child_begin(ser_ctx* c, ser_writer* w, lf_xmp_node* n, int32_t indent)
+static void compact_struct(ser_ctx* c, ser_writer* w, lf_xmp_node* n, int32_t indent, dd_string element_name,
+                           bool has_resource_qualifier)
 {
-	bool emit_end_tag = true;
-	bool indent_end_tag = true;
-	const uint32_t form = n->options & LF_XMP_COMPOSITE_MASK;
+	bool has_attr_fields = false;
+	bool has_elem_fields = false;
 
-	dd_string element_name = n->name;
-	if (n->name.len != 0 && n->name.p[0] == '[')
+	for (size_t k = 0; k < n->child_count; ++k)
 	{
-		element_name = (dd_string)DD_STR("rdf:li");
-	}
-
-	write_indent(c, w, indent);
-	buf_char(c, w->out, '<');
-	buf_str(c, w->out, element_name);
-
-	bool has_general_qualifiers = false;
-	bool has_resource_qualifier = false;
-
-	for (size_t q = 0; q < n->qualifier_count; ++q)
-	{
-		lf_xmp_node* qual = n->qualifiers[q];
-		if (!is_attribute_qualifier(qual->name))
+		if (can_be_attribute(n->children[k]))
 		{
-			has_general_qualifiers = true;
+			has_attr_fields = true;
 		}
 		else
 		{
-			if (dd_string_eq(qual->name, (dd_string)DD_STR("rdf:resource")))
-			{
-				has_resource_qualifier = true;
-			}
-			buf_char(c, w->out, ' ');
-			buf_str(c, w->out, qual->name);
-			buf_lit(c, w->out, "=\"");
-			write_value(c, w, qual->value, true);
-			buf_char(c, w->out, '"');
+			has_elem_fields = true;
 		}
 	}
 
-	if (has_general_qualifiers)
+	if (has_resource_qualifier && has_elem_fields)
+	{
+		ser_fail(c, DD_MALFORMED, "Can't mix rdf:resource qualifier and element fields");
+		return;
+	}
+
+	if (n->child_count == 0)
+	{
+		buf_lit(c, w->out, " rdf:parseType=\"Resource\"/>");
+		write_newline(c, w);
+	}
+	else if (!has_elem_fields)
+	{
+		(void)compact_attr_props(c, w, n, indent + 1);
+		buf_lit(c, w->out, "/>");
+		write_newline(c, w);
+	}
+	else if (!has_attr_fields)
 	{
 		buf_lit(c, w->out, " rdf:parseType=\"Resource\">");
 		write_newline(c, w);
-
 		queue_end_tag(c, n, element_name, indent, true);
-		size_t first = 0;
-		if (n->options & LF_XMP_HAS_LANG)
-		{
-			first = 1;
-		}
-		ser_task quals = make_task(task_verbose_qualifiers, n, indent + 1);
-		quals.index = first;
-		quals.flag = false;
-		push_task(c, quals);
-		ser_task value = make_task(task_verbose, n, indent + 1);
-		value.flag = true;
-		push_task(c, value);
-		return;
-	}
-
-	if (form == 0)
-	{
-		if (n->options & LF_XMP_VALUE_IS_URI)
-		{
-			buf_lit(c, w->out, " rdf:resource=\"");
-			write_value(c, w, n->value, true);
-			buf_lit(c, w->out, "\"/>");
-			write_newline(c, w);
-			emit_end_tag = false;
-		}
-		else if (n->value.len == 0)
-		{
-			buf_lit(c, w->out, "/>");
-			write_newline(c, w);
-			emit_end_tag = false;
-		}
-		else
-		{
-			buf_char(c, w->out, '>');
-			write_value(c, w, n->value, false);
-			indent_end_tag = false;
-		}
-	}
-	else if (form & LF_XMP_VALUE_IS_ARRAY)
-	{
-		buf_char(c, w->out, '>');
-		write_newline(c, w);
-		write_array_tag(c, w, n->options, indent + 1, n->child_count, true);
-		queue_array_body(c, n, indent, task_compact_children, element_name);
-		return;
+		push_task(c, make_task(task_compact_children, n, indent + 1));
 	}
 	else
 	{
-		bool has_attr_fields = false;
-		bool has_elem_fields = false;
+		buf_char(c, w->out, '>');
+		write_newline(c, w);
+		write_indent(c, w, indent + 1);
+		buf_lit(c, w->out, "<rdf:Description");
+		(void)compact_attr_props(c, w, n, indent + 2);
+		buf_char(c, w->out, '>');
+		write_newline(c, w);
 
-		for (size_t k = 0; k < n->child_count; ++k)
-		{
-			if (can_be_attribute(n->children[k]))
-			{
-				has_attr_fields = true;
-			}
-			else
-			{
-				has_elem_fields = true;
-			}
-		}
-
-		if (has_resource_qualifier && has_elem_fields)
-		{
-			ser_fail(c, DD_MALFORMED, "Can't mix rdf:resource qualifier and element fields");
-			return;
-		}
-
-		if (n->child_count == 0)
-		{
-			buf_lit(c, w->out, " rdf:parseType=\"Resource\"/>");
-			write_newline(c, w);
-			emit_end_tag = false;
-		}
-		else if (!has_elem_fields)
-		{
-			(void)compact_attr_props(c, w, n, indent + 1);
-			buf_lit(c, w->out, "/>");
-			write_newline(c, w);
-			emit_end_tag = false;
-		}
-		else if (!has_attr_fields)
-		{
-			buf_lit(c, w->out, " rdf:parseType=\"Resource\">");
-			write_newline(c, w);
-			queue_end_tag(c, n, element_name, indent, true);
-			push_task(c, make_task(task_compact_children, n, indent + 1));
-			return;
-		}
-		else
-		{
-			buf_char(c, w->out, '>');
-			write_newline(c, w);
-			write_indent(c, w, indent + 1);
-			buf_lit(c, w->out, "<rdf:Description");
-			(void)compact_attr_props(c, w, n, indent + 2);
-			buf_char(c, w->out, '>');
-			write_newline(c, w);
-
-			queue_end_tag(c, n, element_name, indent, true);
-			ser_task close = make_task(task_text_line, n, indent + 1);
-			close.name = (dd_string)DD_STR("</rdf:Description>");
-			push_task(c, close);
-			push_task(c, make_task(task_compact_children, n, indent + 1));
-			return;
-		}
-	}
-
-	if (emit_end_tag)
-	{
-		queue_end_tag(c, n, element_name, indent, indent_end_tag);
+		queue_end_tag(c, n, element_name, indent, true);
+		ser_task close = make_task(task_text_line, n, indent + 1);
+		close.name = (dd_string)DD_STR("</rdf:Description>");
+		push_task(c, close);
+		push_task(c, make_task(task_compact_children, n, indent + 1));
 	}
 }
 
@@ -754,7 +654,8 @@ static void run_tasks(ser_ctx* c, ser_writer* w)
 
 		switch (t.kind)
 		{
-		case task_verbose: verbose_begin(c, w, t.node, t.indent, t.flag); break;
+		case task_verbose:
+		case task_compact_child: begin_element(c, w, t); break;
 
 		case task_verbose_children:
 			if (t.index < t.node->child_count)
@@ -790,8 +691,6 @@ static void run_tasks(ser_ctx* c, ser_writer* w)
 			}
 			break;
 		}
-
-		case task_compact_child: compact_child_begin(c, w, t.node, t.indent); break;
 
 		case task_array_tag: write_array_tag(c, w, t.options, t.indent, t.size, t.flag); break;
 

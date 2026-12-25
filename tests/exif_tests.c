@@ -1420,6 +1420,22 @@ static void exif_reads_a_number_s_first_value_where_it_lies_at_its_type_s_width(
 	lft_end(t);
 }
 
+/* A count whose size wraps 32 bits, 0x80000002 SHORTs, would size to four bytes held in the entry's own field. */
+static void exif_reads_no_value_from_an_entry_whose_size_wraps(dd_test* t)
+{
+	lft_begin(t);
+	for (int order = 0; order < 2; ++order)
+	{
+		const bool little = order == 0;
+		const tb_field pointer[] = {tb_pointer(0x8769, 1)};
+		const tb_field vast[] = {tb_raw(0x8827, TYPE_SHORT, 0x80000002u, tb_padded(tb_u16(little, 400)))};
+		const lf_exif_metadata* m = exif_of(t, tb_build2(little, pointer, 1, vast, 1, -1));
+
+		DD_EXPECT_EQ_U64(t, 0, m->data.iso_speed);
+	}
+	lft_end(t);
+}
+
 static void exif_numbers_are_overwritten_where_they_stand_and_nothing_else_changes(dd_test* t)
 {
 	static const lf_exif_number numbers[] = {
@@ -1945,6 +1961,7 @@ static const dd_test_case exif_cases[] = {
 	{"exif_written_fresh_reads_back_as_written", exif_written_fresh_reads_back_as_written},
 	{"exif_reads_a_number_s_first_value_where_it_lies_at_its_type_s_width",
      exif_reads_a_number_s_first_value_where_it_lies_at_its_type_s_width},
+	{"exif_reads_no_value_from_an_entry_whose_size_wraps", exif_reads_no_value_from_an_entry_whose_size_wraps},
 	{"exif_numbers_are_overwritten_where_they_stand_and_nothing_else_changes",
      exif_numbers_are_overwritten_where_they_stand_and_nothing_else_changes},
 	{"exif_numbers_overwrite_every_entry_with_their_tag_so_the_block_reads_back_as_written",

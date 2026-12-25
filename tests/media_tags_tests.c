@@ -1527,6 +1527,45 @@ static void media_tags_join_a_vorbis_field_name_that_repeats_into_one_tag_but_no
 	lft_end(t);
 }
 
+/* A COVERART the arena cannot list takes no COVERARTMIME given before it: the type would land past the pictures there
+   are. */
+static void media_tags_give_no_type_to_a_vorbis_cover_the_arena_refused(dd_test* t)
+{
+	enum
+	{
+		full = 4096
+	};
+	static uint8_t memory[32768];
+	dd_string fields[2];
+	dd_arena small;
+	lf_media_draft draft;
+	lf_media_picture_draft* pictures;
+
+	lft_begin(t);
+	fields[0] = str("COVERARTMIME=image/png");
+	fields[1] = field_of("COVERART=", base64(image(64)));
+
+	/* A list of pictures already at its capacity, and an arena too small to grow it, with one entry past its end. */
+	pictures = (lf_media_picture_draft*)dd_arena_array(lft_arena(), full + 1, sizeof *pictures,
+	                                                   _Alignof(lf_media_picture_draft));
+	DD_EXPECT(t, pictures != NULL);
+	if (pictures == NULL)
+	{
+		lft_end(t);
+		return;
+	}
+	memset(&draft, 0, sizeof draft);
+	draft.pictures = pictures;
+	draft.picture_count = full;
+	draft.picture_cap = full;
+	dd_arena_init(&small, dd_slice_u8_make(memory, sizeof memory));
+
+	DD_EXPECT(t, lf_read_vorbis_comments(vorbis_block("vendor", fields, 2), &small, &draft));
+	DD_EXPECT_EQ_U64(t, full, draft.picture_count);
+	DD_EXPECT_EQ_U64(t, 0, pictures[full].mime_type.len);
+	lft_end(t);
+}
+
 static void media_tags_keep_what_a_vorbis_comment_block_held_before_its_damage(dd_test* t)
 {
 	dd_string fields[4];
@@ -2561,6 +2600,8 @@ static const dd_test_case media_tags_cases[] = {
      media_tags_read_vorbis_comments_their_pictures_and_their_vendor},
 	{"media_tags_join_a_vorbis_field_name_that_repeats_into_one_tag_but_not_its_pictures",
      media_tags_join_a_vorbis_field_name_that_repeats_into_one_tag_but_not_its_pictures},
+	{"media_tags_give_no_type_to_a_vorbis_cover_the_arena_refused",
+     media_tags_give_no_type_to_a_vorbis_cover_the_arena_refused},
 	{"media_tags_keep_what_a_vorbis_comment_block_held_before_its_damage",
      media_tags_keep_what_a_vorbis_comment_block_held_before_its_damage},
 	{"media_tags_read_flac_pictures_located_in_the_file_or_copied",

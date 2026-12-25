@@ -302,7 +302,10 @@ uint32_t lf_tiff_entry_size(const lf_tiff_dir_entry* e)
 	{
 		return 0;
 	}
-	return e->count * lf_tiff_bytes_per_type[e->type];
+	/* A count too vast to size in 32 bits takes the largest size, which no stream holds, rather than wrapping to a
+	   small one that would read the entry's own field as its values. */
+	const uint64_t size = (uint64_t)e->count * lf_tiff_bytes_per_type[e->type];
+	return size > UINT32_MAX ? UINT32_MAX : (uint32_t)size;
 }
 
 uint32_t lf_tiff_entry_value_offset(const lf_tiff_dir_entry* e)
@@ -347,7 +350,7 @@ uint16_t lf_tiff_entry_first_u16(const lf_tiff_dir_entry* e)
 
 int16_t lf_tiff_entry_s16_at(const lf_tiff_dir_entry* e, uint32_t i)
 {
-	const uint32_t o = lf_tiff_entry_value_offset(e) + i * 2;
+	const uint64_t o = (uint64_t)lf_tiff_entry_value_offset(e) + (uint64_t)i * 2u;
 	if (lf_tiff_overflows(e->data, o, 2u))
 	{
 		return 0;
@@ -357,7 +360,7 @@ int16_t lf_tiff_entry_s16_at(const lf_tiff_dir_entry* e, uint32_t i)
 
 double lf_tiff_entry_rational_at(const lf_tiff_dir_entry* e, uint32_t i)
 {
-	const uint32_t o = lf_tiff_entry_value_offset(e) + i * 8;
+	const uint64_t o = (uint64_t)lf_tiff_entry_value_offset(e) + (uint64_t)i * 8u;
 	if (lf_tiff_overflows(e->data, o, 8u))
 	{
 		return 0.0;
@@ -371,7 +374,7 @@ double lf_tiff_entry_rational_at(const lf_tiff_dir_entry* e, uint32_t i)
 
 double lf_tiff_entry_signed_rational_at(const lf_tiff_dir_entry* e, uint32_t i)
 {
-	const uint32_t o = lf_tiff_entry_value_offset(e) + i * 8;
+	const uint64_t o = (uint64_t)lf_tiff_entry_value_offset(e) + (uint64_t)i * 8u;
 	if (lf_tiff_overflows(e->data, o, 8u))
 	{
 		return 0.0;

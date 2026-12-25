@@ -3878,6 +3878,10 @@ static void mp4_describe(mp4_scan* s)
 		const lf_mp4_box* b = &s->listed[i];
 		lf_row_draft* row = lf_rows_add(arena, rows, mp4_box_type_text(arena, b->type), mp4_describe_box(s, b));
 
+		if (row == NULL)
+		{
+			break;
+		}
 		row->depth = 1;
 		(void)snprintf(text, sizeof text, "mp4.box.%" PRIu64, (uint64_t)b->start);
 		row->id = dd_arena_string(arena, dd_string_cstr(text));
@@ -3928,6 +3932,10 @@ static void mp4_describe(mp4_scan* s)
 
 		(void)snprintf(text, sizeof text, "Track %" PRIu64, (uint64_t)t->stream.id);
 		row = lf_rows_add(arena, rows, dd_arena_string(arena, dd_string_cstr(text)), value);
+		if (row == NULL)
+		{
+			break;
+		}
 		row->depth = 1;
 		(void)snprintf(text, sizeof text, "mp4.track.%zu", i);
 		row->id = dd_arena_string(arena, dd_string_cstr(text));

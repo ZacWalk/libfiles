@@ -582,8 +582,9 @@ static dd_string repair_utf8(dd_arena* arena, dd_view_u8 bytes, bool* ok)
 {
 	const size_t size = bytes.len;
 	const uint8_t* b = bytes.p;
+	/* A byte taken as Windows-1252 can become three bytes of UTF-8 (0x80 is U+20AC), and a space ends the text. */
 	size_t cap;
-	if (!dd_mul_size(size, 2, &cap) || !dd_add_size(cap, 2, &cap))
+	if (!dd_mul_size(size, 3, &cap) || !dd_add_size(cap, 1, &cap))
 	{
 		*ok = false;
 		return xml_empty;

@@ -738,7 +738,14 @@ void lf_read_asf_packet(lf_file* f, dd_arena* arena, lf_packet_reading* out)
 	if (l.xmp_count != 0)
 	{
 		const lf_asf_object* x = &l.objects[l.xmp_at[0]];
-		out->packet = lf_file_copy(f, x->start + LF_ASF_OBJECT_HEADER, (size_t)(x->size - LF_ASF_OBJECT_HEADER), arena);
+		const uint64_t length = x->size - LF_ASF_OBJECT_HEADER;
+
+		/* A packet longer than memory can address, as on a 32-bit build, cannot be read, and is not taken as empty. */
+		if (length > (uint64_t)SIZE_MAX)
+		{
+			return;
+		}
+		out->packet = lf_file_copy(f, x->start + LF_ASF_OBJECT_HEADER, (size_t)length, arena);
 	}
 	out->readable = true;
 }

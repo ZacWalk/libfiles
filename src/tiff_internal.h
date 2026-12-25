@@ -156,7 +156,8 @@ typedef struct lf_tiff_dir_entry
 /* The entry at offset in data, read as its tag, type and count. */
 lf_tiff_dir_entry lf_tiff_entry_at(lf_tiff_directory_kind kind, lf_tiff_bytes* data, uint32_t offset);
 
-/* Sized in 32 bits, as the parser this keeps to sized it, so a vast count wraps. Zero for a type past FLOAT. */
+/* The bytes the entry's values take: UINT32_MAX for a count too vast to size in 32 bits, and zero for a type past
+   FLOAT. */
 uint32_t lf_tiff_entry_size(const lf_tiff_dir_entry* e);
 
 uint32_t lf_tiff_entry_value_offset(const lf_tiff_dir_entry* e);

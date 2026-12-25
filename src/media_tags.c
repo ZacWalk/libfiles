@@ -2295,16 +2295,19 @@ static void add_description(dd_arena* arena, lf_media_draft* out, dd_string key,
 	tag->language = media_empty();
 }
 
-static void add_picture(dd_arena* arena, lf_media_draft* out, const lf_media_picture_draft* picture)
+/* False when the arena refuses the picture, which is then not listed. */
+static bool add_picture(dd_arena* arena, lf_media_draft* out, const lf_media_picture_draft* picture)
 {
 	lf_media_picture_draft* slot = (lf_media_picture_draft*)lf_draft_push(arena, (void**)&out->pictures,
 	                                                                      &out->picture_count, &out->picture_cap,
 	                                                                      sizeof(lf_media_picture_draft),
 	                                                                      _Alignof(lf_media_picture_draft));
-	if (slot != NULL)
+	if (slot == NULL)
 	{
-		*slot = *picture;
+		return false;
 	}
+	*slot = *picture;
+	return true;
 }
 
 /* A copy of bytes in arena, which keeps them past the temporary they were read in; empty when the arena refuses
@@ -3635,19 +3638,21 @@ bool lf_read_vorbis_comments(dd_view_u8 block, dd_arena* arena, lf_media_draft* 
 			if (base64_decode(&temp, text_of_view(value), max_picture, &decoded) && decoded.len != 0)
 			{
 				lf_media_picture_draft picture;
-				size_t* cover_slot;
 
 				memset(&picture, 0, sizeof picture);
 				described = describe_picture(&temp, dd_string_make(NULL, 0), 3, decoded.len);
 				picture.data = keep_bytes(arena, decoded);
 
-				cover_slot = (size_t*)lf_draft_push(arena, (void**)&covers, &cover_count, &cover_cap, sizeof(size_t),
-				                                    _Alignof(size_t));
-				if (cover_slot != NULL)
+				/* A cover is recorded only once its picture is listed, so each recorded index names one. */
+				if (add_picture(arena, out, &picture))
 				{
-					*cover_slot = out->picture_count;
+					size_t* cover_slot = (size_t*)lf_draft_push(arena, (void**)&covers, &cover_count, &cover_cap,
+					                                            sizeof(size_t), _Alignof(size_t));
+					if (cover_slot != NULL)
+					{
+						*cover_slot = out->picture_count - 1;
+					}
 				}
-				add_picture(arena, out, &picture);
 			}
 
 			vorbis_add_picture_entry(arena, &fields, key, described);

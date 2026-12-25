@@ -3399,6 +3399,10 @@ static void mkv_structure(mkv_scan* s)
 			label = dd_arena_string(arena, dd_string_cstr(text));
 		}
 		row = lf_rows_add(arena, rows, label, value);
+		if (row == NULL)
+		{
+			break;
+		}
 		row->depth = 1;
 		(void)snprintf(text, sizeof text, "mkv.element.%" PRIu64, (uint64_t)e->offset);
 		row->id = dd_arena_string(arena, dd_string_cstr(text));
@@ -3438,6 +3442,10 @@ static void mkv_structure(mkv_scan* s)
 
 		(void)snprintf(text, sizeof text, "Track %" PRIu64, (uint64_t)st->id);
 		row = lf_rows_add(arena, rows, dd_arena_string(arena, dd_string_cstr(text)), value);
+		if (row == NULL)
+		{
+			break;
+		}
 		row->depth = 1;
 		(void)snprintf(text, sizeof text, "mkv.track.%" PRIu64, (uint64_t)st->id);
 		row->id = dd_arena_string(arena, dd_string_cstr(text));

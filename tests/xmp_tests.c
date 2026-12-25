@@ -1226,6 +1226,35 @@ static void xmp_repairs_latin_1_bytes_and_controls_in_8_bit_input(dd_test* t)
 	lft_end(t);
 }
 
+/* Each byte taken as Windows-1252 can take three of UTF-8, more than the packet's markup leaves room for. */
+static void xmp_repairs_a_long_run_of_windows_1252_bytes(dd_test* t)
+{
+	enum
+	{
+		run = 1000
+	};
+	static char body[run + 32];
+	static char expected[run * 3 + 1];
+	lf_xmp_meta* m;
+	size_t n = 0;
+
+	lft_begin(t);
+	memcpy(body, "<xmp:Label>", 11);
+	n = 11;
+	memset(body + n, 0x80, run);
+	n += run;
+	memcpy(body + n, "</xmp:Label>", 13);
+	for (size_t i = 0; i < run; ++i)
+	{
+		memcpy(expected + i * 3, "\xE2\x82\xAC", 3);
+	}
+	expected[run * 3] = '\0';
+
+	m = lft_xmp_parsed(t, packet(body));
+	DD_EXPECT_STR(t, expected, get(m, LF_XMP_NS_XMP, "Label"));
+	lft_end(t);
+}
+
 /* UTF-8 of up to three bytes a character, as UTF-16LE after its byte-order mark. */
 static dd_string utf16_of(dd_string utf8)
 {
@@ -1626,6 +1655,7 @@ static const dd_test_case xmp_cases[] = {
 	{"xmp_reads_structs_written_as_nested_descriptions_and_as_attributes",
      xmp_reads_structs_written_as_nested_descriptions_and_as_attributes},
 	{"xmp_repairs_latin_1_bytes_and_controls_in_8_bit_input", xmp_repairs_latin_1_bytes_and_controls_in_8_bit_input},
+	{"xmp_repairs_a_long_run_of_windows_1252_bytes", xmp_repairs_a_long_run_of_windows_1252_bytes},
 	{"xmp_decodes_utf_16_input", xmp_decodes_utf_16_input},
 	{"xmp_decodes_references_cdata_and_line_ends", xmp_decodes_references_cdata_and_line_ends},
 	{"xmp_skips_a_doctype", xmp_skips_a_doctype},

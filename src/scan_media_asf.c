@@ -1619,8 +1619,14 @@ dd_status lf_scan_asf_media(lf_media_context* context)
 	if (lf_asf_read_layout(f, &header, arena, &layout, NULL) == DD_OK && layout.xmp_count != 0)
 	{
 		const lf_asf_object* x = &layout.objects[layout.xmp_at[0]];
-		out->xmp = lf_file_copy(f, x->start + LF_ASF_OBJECT_HEADER, (size_t)(x->size - LF_ASF_OBJECT_HEADER), arena);
-		lf_media_locate_xmp(out, x->start + LF_ASF_OBJECT_HEADER, x->size - LF_ASF_OBJECT_HEADER);
+		const uint64_t length = x->size - LF_ASF_OBJECT_HEADER;
+
+		/* A packet longer than memory can address, as on a 32-bit build, is not read rather than cut short. */
+		if (length <= (uint64_t)SIZE_MAX)
+		{
+			out->xmp = lf_file_copy(f, x->start + LF_ASF_OBJECT_HEADER, (size_t)length, arena);
+			lf_media_locate_xmp(out, x->start + LF_ASF_OBJECT_HEADER, length);
+		}
 	}
 
 	if (lf_optional_discard(f, arena, mark))
